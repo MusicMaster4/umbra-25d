@@ -803,14 +803,21 @@ _LIGHT_TEX = [("FLOAT_2D_ARRAY", "sunmap"), ("FLOAT_2D_ARRAY", "spotmap"), ("FLO
 class Renderer:
     """Owns the GPU side. frame(T, i) draws baked frame i of the tables T and returns its RGB bytes (top row first)."""
 
-    def __init__(self, s, st, ss=4, ts=2, os_=3, taps=48):
+    def __init__(self, s, st, ss=4, ts=2, os_=3, taps=48, shstep=1, ms=2, preview=False):
+        """preview=True: no lights, shadows, reflections, blur or bloom - every surface in its own colour under a
+        headlight, silhouettes and text as they are. For checking staging and motion at several hundred frames a second."""
         gpu.init()
         self.s, self.st = s, st
         self.W, self.H = int(s.size[0] * s.q["scale"]), int(s.size[1] * s.q["scale"])
+        if ss % ts:                                      # the see-through layer tests itself against the G-buffer's depth:
+            ts = ss                                      # its size has to divide the G-buffer's (ss 3 -> ts 3, ss 2 -> ts 2)
         self.ss, self.ts, self.os = ss, ts, os_
         W, H = self.W, self.H
         t0 = time.perf_counter()
-        d = [("SS", ss), ("TS", ts), ("TAPS", taps)]
+        d = [("SS", ss), ("TS", ts), ("TAPS", taps), ("SHSTEP", shstep), ("MS", ms), ("TN", ss // ts)] + ([("PREVIEW", 1)] if preview else [])
+        self.preview = bool(preview)
+        sun_res, spot_res, point_res = (4, 4, 4) if preview else (SUN_RES, SPOT_RES, POINT_RES)      # preview draws no shadow maps   # SHSTEP 2 = half the soft-shadow taps;
+        #                                                                 MS = pixels per shadow/occlusion sample side (2 = quarter res)
         geo_samplers = [("FLOAT_2D", "objtex"), ("FLOAT_2D", "bonetex")]
         self.sh = {}
         for tag, vin, defs in (("r", _GEO_IN, d), ("s", _SKIN_IN, d + [("SKIN", 1)])):
@@ -874,14 +881,14 @@ class Renderer:
         self.gb0, self.gb1 = T_((gw, gh), format="RGBA8"), T_((gw, gh), format="RGBA16")
         self.gdepth = T_((gw, gh), format="DEPTH_COMPONENT32F")
         self.fb_g = FB(depth_slot=self.gdepth, color_slots=(self.gb0, self.gb1))
-        self.sunmap = T_((SUN_RES, SUN_RES), layers=2, format="R32F")
-        self.sundepth = T_((SUN_RES, SUN_RES), format="DEPTH_COMPONENT32F")
+        self.sunmap = T_((sun_res, sun_res), layers=2, format="R32F")
+        self.sundepth = T_((sun_res, sun_res), format="DEPTH_COMPONENT32F")
         self.fb_sun = [FB(depth_slot=self.sundepth, color_slots=({"texture": self.sunmap, "layer": c},)) for c in range(2)]
-        self.spotmap = T_((SPOT_RES, SPOT_RES), layers=MAXSPOT, format="R32F")
-        self.spotdepth = T_((SPOT_RES, SPOT_RES), format="DEPTH_COMPONENT32F")
+        self.spotmap = T_((spot_res, spot_res), layers=MAXSPOT, format="R32F")
+        self.spotdepth = T_((spot_res, spot_res), format="DEPTH_COMPONENT32F")
         self.fb_spot = [FB(depth_slot=self.spotdepth, color_slots=({"texture": self.spotmap, "layer": c},)) for c in range(MAXSPOT)]
-        self.pointmap = T_((POINT_RES, POINT_RES), layers=MAXPOINT * 6, format="R32F")
-        self.pointdepth = T_((POINT_RES, POINT_RES), format="DEPTH_COMPONENT32F")
+        self.pointmap = T_((point_res, point_res), layers=MAXPOINT * 6, format="R32F")
+        self.pointdepth = T_((point_res, point_res), format="DEPTH_COMPONENT32F")
         self.fb_point = [FB(depth_slot=self.pointdepth, color_slots=({"texture": self.pointmap, "layer": c},)) for c in range(MAXPOINT * 6)]
         for t in (self.sunmap, self.spotmap, self.pointmap):
             t.filter_mode(False)
@@ -892,7 +899,9 @@ class Renderer:
         hdr = lambda w=W, h=H: T_((w, h), format="RGBA16F")
         self.c_color, self.c_glow, self.c_aux, self.c_surf = hdr(), hdr(), hdr(), T_((W, H), format="RGBA16")
         self.fb_res = FB(color_slots=(self.c_color, self.c_glow, self.c_aux, self.c_surf))
-        mw, mh = (W + 1) // 2, (H + 1) // 2
+        mw, mh = (W + ms - 1) // ms, (H + ms - 1) // ms
+        self.mw, self.mh = mw, mh
+        self.glow_post = True                            # False: the glow layer skips depth of field and motion blur (bloom blurs it anyway)
         self.mask0, self.mask1 = T_((mw, mh), format="RGBA8"), T_((mw, mh), format="RGBA8")
         self.fb_mask = FB(color_slots=(self.mask0, self.mask1))
         self.mask0b, self.mask1b = T_((mw, mh), format="RGBA8"), T_((mw, mh), format="RGBA8")
@@ -1033,7 +1042,7 @@ class Renderer:
                 self._draw_scene("shadow", vp, T, i, 1, ex, *casters)
                 for it in bl_cast:
                     self._draw_scene("shadow", vp, T, i, 1, ex, None if it["skinned"] else it["range"], it["range"] if it["skinned"] else None)
-        if st.r_cast or st.s_cast or bl_cast:
+        if (st.r_cast or st.s_cast or bl_cast) and not self.preview:
             if T.has_sun[i]:
                 for c in range(2):
                     shadow_pass(self.fb_sun[c], SUN_RES, T.sunvp[i, c], (0.0, 0.0, 0.0, 0.0), 1.0)
@@ -1069,11 +1078,12 @@ class Renderer:
             sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0))
             sh.uniform_float("invvp", _mat(invvp))
             sh.uniform_float("projpar", (*T.projpar[i], 0.0))
-        self._fs("mask", self.fb_mask, (W + 1) // 2, (H + 1) // 2, mask_setup)
-        self._fs("maskblur", self.fb_maskb, (W + 1) // 2, (H + 1) // 2, lambda sh: (
-            sh.uniform_sampler("t_mask0", self.mask0), sh.uniform_sampler("t_mask1", self.mask1), sh.uniform_sampler("gb1", self.gb1),
-            sh.uniform_sampler("gdepth", self.gdepth), sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0)),
-            sh.uniform_float("invvp", _mat(invvp))))
+        if not self.preview:
+            self._fs("mask", self.fb_mask, self.mw, self.mh, mask_setup)
+            self._fs("maskblur", self.fb_maskb, self.mw, self.mh, lambda sh: (
+                sh.uniform_sampler("t_mask0", self.mask0), sh.uniform_sampler("t_mask1", self.mask1), sh.uniform_sampler("gb1", self.gb1),
+                sh.uniform_sampler("gdepth", self.gdepth), sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0)),
+                sh.uniform_float("invvp", _mat(invvp))))
         self._tic("shadow mask", t0)
         t0 = time.perf_counter()
 
@@ -1081,7 +1091,8 @@ class Renderer:
             self._light_uniforms(sh, T, i)
             sh.uniform_sampler("objtex", self.objtex)
             sh.uniform_sampler("gb0", self.gb0); sh.uniform_sampler("gb1", self.gb1); sh.uniform_sampler("gdepth", self.gdepth)
-            sh.uniform_sampler("t_mask0", self.mask0b); sh.uniform_sampler("t_mask1", self.mask1b)
+            if not self.preview:
+                sh.uniform_sampler("t_mask0", self.mask0b); sh.uniform_sampler("t_mask1", self.mask1b)
             sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0))
             sh.uniform_float("invvp", _mat(invvp)); sh.uniform_float("vp", _mat(vp)); sh.uniform_float("nextvp", _mat(T.nextvp[i]))
             sh.uniform_float("projpar", (*T.projpar[i], 0.0))
@@ -1090,7 +1101,7 @@ class Renderer:
 
         # reflections of the opaque picture in glossy surfaces
         opaque = self.c_color
-        if self.glossy:
+        if self.glossy and not self.preview:
             t0 = time.perf_counter()
             self._fs("ssr", self.fb_refl, W, H, lambda sh: (
                 sh.uniform_sampler("t_in", self.c_color), sh.uniform_sampler("t_aux", self.c_aux), sh.uniform_sampler("t_surf", self.c_surf),
@@ -1167,7 +1178,7 @@ class Renderer:
         self._fs("merge", self.fb_m, W, H, merge)
         color, glow = self.m_color, self.m_glow
         free = list(self.p)
-        if T.fstop is not None and not T.ortho and T.fstop[i] < 60:
+        if T.fstop is not None and not T.ortho and T.fstop[i] < 60 and not self.preview:
             f = float(T.lens[i]) / 1000.0
             Sd = max(float(T.dof_focus[i]), f * 1.5)
             scale = f * f / (float(T.fstop[i]) * (Sd - f)) / (T.sensor / 1000.0) * W * 0.5
@@ -1175,7 +1186,7 @@ class Renderer:
             if scale > 0.3:
                 self._fs("coctile", self.fb_coctile, (W + 15) // 16, (H + 15) // 16,
                          lambda sh: (sh.uniform_sampler("t_in", color), sh.uniform_float("dofpar", par)))
-                for which in (0, 1):
+                for which in ((0, 1) if self.glow_post else (0,)):
                     src = color if which == 0 else glow
                     mid, dst = self.dofmid, free.pop()
                     self._fs("dof", mid[1], W, H, lambda sh, src=src: (sh.uniform_sampler("t_in", src), sh.uniform_sampler("t_tile", self.coctile),
@@ -1188,7 +1199,7 @@ class Renderer:
                         glow = dst[0]
         if self.s.look.motion_blur > 0 and self.s.q.get("motion_blur", True):
             self._fs("tile", self.fb_tile, (W + 15) // 16, (H + 15) // 16, lambda sh: sh.uniform_sampler("t_aux", self.c_aux))
-            for which in (0, 1):
+            for which in ((0, 1) if self.glow_post else (0,)):
                 src = color if which == 0 else glow
                 dst = free.pop()
                 self._fs("mblur", dst[1], W, H, lambda sh, src=src: (sh.uniform_sampler("t_in", src), sh.uniform_sampler("t_aux", self.c_aux),
@@ -1200,7 +1211,8 @@ class Renderer:
                     glow = dst[0]
         L = self.s.look
         src = glow
-        if L.glow > 0:
+        glow_on = L.glow > 0 and not self.preview
+        if glow_on:
             n = len(self.bloom)
             for a, fa, b, fb_, w, h in self.bloom:
                 self._fs("down", fa, w, h, lambda sh, src=src: sh.uniform_sampler("t_in", src))
@@ -1217,7 +1229,7 @@ class Renderer:
         if color is comb[0]:
             comb = self.p[2]
         self._fs("combine", comb[1], W, H, lambda sh: (sh.uniform_sampler("t_in", color), sh.uniform_sampler("t_bloom", bloom),
-                                                       sh.uniform_float("glowpar", (L.glow / max(len(self.bloom), 1) if L.glow > 0 else 0.0, 0.0, 0.0, 0.0))))
+                                                       sh.uniform_float("glowpar", (L.glow / max(len(self.bloom), 1) if glow_on else 0.0, 0.0, 0.0, 0.0))))
         self._tic("post", t0)
 
         t0 = time.perf_counter()

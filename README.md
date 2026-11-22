@@ -92,7 +92,8 @@ The loop is built to be cheap in tokens:
 | check a moment | `python -m umbra sheet scene.py -t 4.2 -t 4.6 -t 5.0` | one image |
 | check detail | `python -m umbra still scene.py -t 6.5` | one 1080p frame |
 | check without rendering | `python -m umbra lint scene.py` | text only, no GPU, 3–12 s |
-| deliver | `python -m umbra render scene.py` | mp4; about 0.6 s per 1080p frame of a lit scene on an RTX 3070 (see [Render speed](#render-speed)) |
+| check the motion | `python -m umbra render scene.py -q preview` | the whole film, unlit, 960×540; about 13 s per minute of film |
+| deliver | `python -m umbra render scene.py` | 1080p mp4; about half a minute per minute of film on an RTX 3070 (see [Qualities](#qualities)) |
 
 <p align="center"><img src="docs/media/sheet.jpg" alt="A contact sheet" width="100%"><br>
 <sub>What an agent looks at: one contact sheet of the whole timeline.</sub></p>
@@ -180,7 +181,36 @@ scene.py ──► umbra (Python, inside Blender) ──► EEVEE on the GPU ─
 - Outlines in the `blueprint` look are real geometry pushed out in the vertex shader, so they stay a
   constant width in pixels at any distance or zoom.
 
-## Render speed
+## Qualities
+
+One flag, `-q`, on `render`, `sheet` and `still`. Measured on an RTX 3070 with a 24-thread CPU, on
+`scenes/11_one_minute.py` (60 s, 1800 frames, 8 people, 3 shadow-casting lights), start of the command to finished mp4:
+
+| `-q` | what draws it | one minute of film | two hours of film |
+|---|---|---|---|
+| `preview` | umbra's real-time renderer, no lighting, 960×540 | 13–15 s | about 10 min (estimated, see below) |
+| `normal` (default) | umbra's real-time renderer, 9 geometry samples per pixel, NVENC | 25–28 s | about 50 min (projected) |
+| `premium` | Blender EEVEE, 4 samples, Vulkan, 3 jobs | 5 min 54 s | about 12 h (projected) |
+| `ultra` | Blender EEVEE, 32 samples, Vulkan, 2 jobs | not timed on this film; 25 min 04 s with the older OpenGL settings | about 40–50 h (projected) |
+
+- `preview` is for one question: does the film move as written? Every surface is drawn in its own colour under a
+  headlight, silhouettes and text as they are; no lights, shadows, reflections, blur or glow, and none of the
+  staging checks. A frame takes about 2 ms to draw; what limits it is posing the film on the CPU (about 35 frames a
+  second per worker process) and the 5–6 s it takes to start Blender and build the scene, so a one-minute film
+  comes out about 100 times faster than `ultra`; a long one should approach 300 times (estimated from the per-frame rates, not timed).
+- `normal` is the picture described under [Real-time renderer](#real-time-renderer).
+- `premium` and `ultra` are EEVEE: bounced light, its own reflections and shadows. EEVEE has a cost per frame that
+  no setting removes (about 0.15 s per job on this machine: evaluating the scene three times for motion blur,
+  reading the frame back, compositing, writing it), so 4 samples is about four times quicker than 32 and no fewer
+  samples would be quicker still. Its edges are rougher than `ultra`'s; `--set samples=12` gives a cleaner picture
+  for about 40 % more time.
+- `tools/speed_tiers.py` renders a film at any list of settings, times each and puts a card with the numbers in front
+  of each video; `tools/compare_videos.py` gives PSNR / SSIM between two of them.
+- `--set key=value` overrides one setting for one render: `samples scale shadow_rays shadow_steps shadow_pool gi_res
+  gi_rays gi_steps rt_res motion_blur rt` for EEVEE, `live_ss live_mask live_taps live_shstep live_glow_post` for
+  the real-time renderer.
+
+## EEVEE render speed
 
 Measured on an RTX 3070, `03_dinner_date` at 1080p and 32 samples (11 people, 14 lights), quiet GPU:
 
@@ -225,33 +255,34 @@ Two things came out of measuring that:
   free took five times as long as 2. `render` cuts `-j` to what fits, and a frame file that was cut short on disk
   is rendered again before the encode.
 
-The rest is the samples: about 11 ms each, 32 per frame. Two opt-in switches trade exactness for more speed:
-`-q fast` renders 16 samples (PSNR 60 dB against 32 on the dinner scene, 0.5 % of pixels off by more than one
-level), and `--gpu-backend vulkan` was 14–21 % faster per frame than OpenGL here (up to 7 levels of difference on
-0.3 % of pixels; its first frame takes about 7 s longer).
+The rest is the samples: about 11 ms each. Measured later on the one-minute film: the Vulkan backend with two jobs
+is 1.25 times quicker than OpenGL with two at the same 32 samples (up to 7 levels of difference on 0.3 % of pixels),
+so `premium` and `ultra` use it (`--gpu-backend opengl` to go back); a third job only pays at 12 samples or fewer,
+and a fourth pages video memory on an 8 GB card. One shadow ray per sample instead of two changes no pixel by more
+than 2 levels of 255, and the shadow page pool is 256 MB instead of 512 MB (a warning says so if a scene needs more).
 
-## Fast mode
+## Real-time renderer
 
-`--fast` (on `render`, `still` and `sheet`) draws the film with umbra's own real-time renderer instead of EEVEE.
-Measured on the same machine (RTX 3070, 12-core CPU, quiet), 1080p, 30 fps:
+`-q normal` and `-q preview` draw the film with umbra's own real-time renderer instead of EEVEE. The first
+measurements, on the gallery films at 16 samples per pixel (RTX 3070, quiet), 1080p, 30 fps:
 
-| film | `render --fast`, start to finished mp4 |
+| film | start to finished mp4 |
 |---|---|
 | the eleven gallery films, one after another | 171 s in total |
 | a typical 20 s film (`03_dinner_date`, 600 frames) | 16.6 s, of which 14 ms per frame is drawing |
 | quickest / slowest 20 s film | 12.3 s (`10_orbit`) / 24.4 s (`09_penalty`, 11 s of it building the crowd) |
 
-The normal render of `03_dinner_date` runs at 0.55–0.60 s per frame, about 5.5 minutes for the film, so `--fast` is
+The EEVEE render of `03_dinner_date` runs at 0.55–0.60 s per frame, about 5.5 minutes for the film, so this is
 roughly 20 times quicker end to end. Per frame it is about 40 times quicker; the rest is fixed cost (starting Blender,
 building the scene) that a 20 s film cannot amortise.
 
 How it works:
 
-- The bake is kept as arrays instead of f-curves. A dozen CPU-only processes bake the film in 40-frame chunks while
-  one process draws them in order and pipes the frames to a single encoder.
+- The bake is kept as arrays instead of f-curves. A few CPU-only processes (6 for `normal`, up to 16 for `preview`)
+  bake the film in 40-frame chunks while one process draws them in order and pipes the frames to a single encoder.
 - The whole scene is one vertex buffer and one table of per-object values per frame (transform, colour, glow,
   bones for the people), so a frame is a few dozen draw calls whatever the scene holds.
-- Geometry is rasterised at 4x4 samples per pixel into a small G-buffer; one pass groups each pixel's samples into
+- Geometry is rasterised at 3x3 samples per pixel (`--ss 4` for 4x4, `--ss 2` for 2x2) into a small G-buffer; one pass groups each pixel's samples into
   surfaces and lights each surface once. Soft shadows and ambient occlusion are computed at half resolution and
   filtered back up across each surface. Then see-through things, reflections on glossy surfaces, depth of field,
   motion blur, bloom, lens fringe, the 2D overlay, grain.
@@ -267,9 +298,10 @@ animated by a Blender modifier are ignored. Tested on Blender 5.2 with an NVIDIA
 
 ```
 python -m umbra sheet  scene.py [-n 12] [-t T ...] [--range T0 T1] [--cols 4] [--scale 0.25]
-python -m umbra still  scene.py -t T [-t T ...] [-q draft|preview|fast|final|ultra]
-python -m umbra render scene.py [-q final] [-j 2] [--range T0 T1] [--resume] [--nvenc] [--safe] [--gpu-backend vulkan]
-python -m umbra render scene.py --fast [--x264]   # umbra's real-time renderer; also `sheet --fast`, `still --fast`
+python -m umbra still  scene.py -t T [-t T ...] [-q preview|normal|premium|ultra]
+python -m umbra render scene.py [-q preview|normal|premium|ultra] [--range T0 T1] [-j N] [--set key=value] [--no-check]
+                                [--ss 2|3|4] [--x264 [fast|slow]]            # real-time renderer (preview, normal)
+                                [--resume] [--nvenc] [--safe] [--gpu-backend opengl|vulkan]   # EEVEE (premium, ultra)
 python -m umbra lint   scene.py        # build + every check, no rendering, no GPU
 python -m umbra physics scene.py [--fps 10] [--stills]   # contact + collision measured on the posed meshes; exit 2 if over a limit
 python -m umbra blend  scene.py

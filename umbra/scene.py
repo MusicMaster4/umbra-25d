@@ -16,13 +16,7 @@ from .overlay import OverlayMixin
 from .kit import KitMixin
 from .fx import FxMixin
 
-QUALITY = {
-    "draft":   dict(scale=0.5, samples=8, motion_blur=False, rt=False, fps_div=2),
-    "preview": dict(scale=0.5, samples=16, motion_blur=False, rt=True, fps_div=1),
-    "fast":    dict(scale=1.0, samples=16, motion_blur=True, rt=True, fps_div=1),    # final with half the samples
-    "final":   dict(scale=1.0, samples=32, motion_blur=True, rt=True, fps_div=1),
-    "ultra":   dict(scale=1.0, samples=64, motion_blur=True, rt=True, fps_div=1, shadow_rays=3),
-}
+from .quality import QUALITY, quality_settings          # noqa: F401  (kept importable from here)
 
 FLAT_MATS = ("flat", "fill", "sky", "stroke", "ink", "beam", "water")
 BLENDABLE = ("fill", "clay", "satin", "gloss", "metal")
@@ -71,7 +65,7 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
         (see Baker). checks: True = run the clipping / staging checks on these frames, False = skip them (a render's
         frame jobs: one separate process checks the whole film instead), "film" = run them on the whole film."""
         self.look = get_look(type(self).look)
-        self.q = dict(QUALITY[quality]) if isinstance(quality, str) else dict(quality)
+        self.q = quality_settings(quality)
         self.quality = quality
         self.fps = int(type(self).fps)
         self.n_frames = int(round(self.duration * self.fps))
@@ -1174,6 +1168,13 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
             prev = (t, p, l)
 
     def _finalize(self):
+        self.cam._memo = {}                              # the camera's tracks are final from here on: work each frame out once
+        try:
+            return self._finalize_inner()
+        finally:
+            self.cam._memo = None
+
+    def _finalize_inner(self):
         frames = self._frames
         if frames is None:
             frames = list(range(1, self.n_frames + 2))

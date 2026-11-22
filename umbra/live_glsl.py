@@ -195,7 +195,7 @@ float sun_cascade(int c, vec3 P, vec3 N, vec3 L, vec2 px, out float edge) {
   /* blocker search: how far in front of the surface the casters are sets the width of the penumbra */
   float zr = uvz.z, sr = par.x;
   float bs = 0.0, bn = 0.0;
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 16; i += SHSTEP) {
     vec2 o = R * VOGEL16[i] * sr;
     float z = textureLod(sunmap, vec3(uvz.xy + o, float(c)), 0.0).r;
     if (z < zr - par.w - length(o) * slope) { bs += z; bn += 1.0; }
@@ -203,12 +203,12 @@ float sun_cascade(int c, vec3 P, vec3 N, vec3 L, vec2 px, out float edge) {
   if (bn < 0.5) return 1.0;
   float pen = clamp((zr - bs / bn) * par.y, 0.0, 1.0) * sr + 0.75 / float(textureSize(sunmap, 0).x);
   float lit = 0.0;
-  for (int i = 0; i < 24; i++) {
+  for (int i = 0; i < 24; i += SHSTEP) {
     vec2 o = R * VOGEL24[i] * pen;
     float z = textureLod(sunmap, vec3(uvz.xy + o, float(c)), 0.0).r;
     lit += z < zr - par.w - length(o) * slope ? 0.0 : 1.0;
   }
-  return lit / 24.0;
+  return lit / float(24 / SHSTEP);
 }
 
 float sun_shadow(vec3 P, vec3 N, vec3 L, vec2 px) {    /* a tight map around the subject, a wide one behind it */
@@ -252,7 +252,7 @@ float local_shadow(int code, vec3 P, vec3 N, vec3 lpos, float radius, vec2 px) {
   float slope = min(sqrt(1.0 - nl * nl) / max(nl, 0.08), 10.0);
   float search = clamp(radius * 2.5 + 0.02 * dist, 0.02, 0.4 * dist);
   float bs = 0.0, bn = 0.0;
-  for (int i = 0; i < 16; i += 2) {
+  for (int i = 0; i < 16; i += 2 * SHSTEP) {
     vec2 o = R * VOGEL16[i] * search;
     vec3 q = Q + t1 * o.x + t2 * o.y;
     float z = local_depth(code, q, lpos);
@@ -262,12 +262,12 @@ float local_shadow(int code, vec3 P, vec3 N, vec3 lpos, float radius, vec2 px) {
   float db = bs / bn;
   float pen = clamp(radius * (dist - db) / max(db, 0.03), 0.004 * dist, 0.45 * dist);
   float lit = 0.0;
-  for (int i = 0; i < 24; i++) {
+  for (int i = 0; i < 24; i += SHSTEP) {
     vec2 o = R * VOGEL24[i] * pen;
     vec3 q = Q + t1 * o.x + t2 * o.y;
     lit += local_depth(code, q, lpos) < length(q - lpos) - bias - length(o) * slope ? 0.0 : 1.0;
   }
-  return lit / 24.0;
+  return lit / float(24 / SHSTEP);
 }
 
 /* Shadow of the light in shadow slot `slot` (0 sun, 1-4 spots, 9-10 points). The resolve pass reads it from the
@@ -388,7 +388,11 @@ void shade(int id, int kind, bool emits, vec3 base, vec3 P, vec3 N, float ao, ve
       N = normalize(N + vec3(-(hx - h0), -(hy - h0), 0.0) / e * rip);
     }
     if (dot(N, V) < 0.0) N = normalize(N - 1.02 * dot(N, V) * V);
+#ifdef PREVIEW
+    col = base * (0.2 + 0.8 * abs(dot(N, V)));        /* no lights: the surface's own colour under a headlight */
+#else
     col = lit_surface(P, N, V, base, kp.x, kp.y, kp.z, ao, px);
+#endif
     if (emits) { col += base * gl; glowc = base * min(gl, 1.0); }
   } else if (kind == 15) {
     col = sky_gradient(id, V); fades = false;
@@ -438,12 +442,12 @@ float occlusion(vec3 P, vec3 N, ivec2 p, vec2 px) {
 }
 """
 
-# Shadows and ambient occlusion, once per 2x2 pixels: m0 = (sun, spot 1-3), m1 = (spot 4, point 1-2, occlusion).
+# Shadows and ambient occlusion, once per MS x MS pixels (MS = 2 by default): m0 = (sun, spot 1-3), m1 = (spot 4, point 1-2, occlusion).
 # The soft-shadow taps are the expensive part of lighting; here they run on a quarter of the pixels, and the
 # resolve pass filters the result back up across each surface (which also takes their grain away).
 MASK_FRAG = COMMON + LIGHTING + RECON + """
 void main() {
-  ivec2 p = ivec2(gl_FragCoord.xy) * (2 * SS) + ivec2(SS);
+  ivec2 p = ivec2(gl_FragCoord.xy) * (MS * SS) + ivec2(MS * SS / 2);
   p = min(p, textureSize(gdepth, 0) - 1);
   m0 = vec4(1.0); m1 = vec4(1.0);
   float d = texelFetch(gdepth, p, 0).r;
@@ -481,7 +485,7 @@ vec3 world_at(vec2 fpx, float depth) {
 void main() {
   ivec2 q0 = ivec2(gl_FragCoord.xy);
   ivec2 lim = textureSize(t_mask0, 0) - 1, glim = textureSize(gdepth, 0) - 1;
-  ivec2 g0 = min(q0 * (2 * SS) + ivec2(SS), glim);
+  ivec2 g0 = min(q0 * (MS * SS) + ivec2(MS * SS / 2), glim);
   float d0 = texelFetch(gdepth, g0, 0).r;
   vec4 c0 = texelFetch(t_mask0, q0, 0), c1 = texelFetch(t_mask1, q0, 0);
   m0 = c0; m1 = c1;
@@ -493,7 +497,7 @@ void main() {
   for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
     if ((i == 0 && j == 0) || abs(i) + abs(j) > 2) continue;
     ivec2 q = clamp(q0 + ivec2(i, j), ivec2(0), lim);
-    ivec2 gp = min(q * (2 * SS) + ivec2(SS), glim);
+    ivec2 gp = min(q * (MS * SS) + ivec2(MS * SS / 2), glim);
     float d = texelFetch(gdepth, gp, 0).r;
     if (d >= 1.0) continue;
     float pd = abs(dot(world_at(vec2(gp) + 0.5, d) - P, N));
@@ -509,7 +513,7 @@ RESOLVE_FRAG = COMMON + LIGHTING + RECON + """
 float g_ao;
 /* The mask values for one surface: its 3x3 neighbours in the mask, weighted by how well each lies on this surface. */
 void fetch_mask(vec3 P, vec3 N, ivec2 rep) {
-  vec2 h = (vec2(rep) + 0.5) / float(2 * SS) - 0.5;
+  vec2 h = (vec2(rep) + 0.5) / float(MS * SS) - 0.5;
   ivec2 c = ivec2(floor(h + 0.5));
   ivec2 lim = textureSize(t_mask0, 0) - 1, glim = textureSize(gdepth, 0) - 1;
   float tol = 0.02 + 0.012 * length(P - campos.xyz);
@@ -517,7 +521,7 @@ void fetch_mask(vec3 P, vec3 N, ivec2 rep) {
   float ws = 0.0, best = 1e9;
   for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
     ivec2 q = clamp(c + ivec2(i, j), ivec2(0), lim);
-    ivec2 gp = min(q * (2 * SS) + ivec2(SS), glim);
+    ivec2 gp = min(q * (MS * SS) + ivec2(MS * SS / 2), glim);
     float d = texelFetch(gdepth, gp, 0).r;
     if (d >= 1.0) continue;
     vec3 Ns = oct_decode(texelFetch(gb1, gp, 0).rg);
@@ -571,7 +575,9 @@ void main() {
     int kind = ckind[c] & 63;
     vec3 basec = cc[c] * cc[c];
     float ao = 1.0;
+#ifndef PREVIEW
     if (kind <= 4 || kind == 12) { fetch_mask(P, cn[c], crep[c]); ao = g_ao; }
+#endif
     vec3 c_, g_;
     shade(cid[c], kind, (ckind[c] & 64) != 0, basec, P, cn[c], ao, gl_FragCoord.xy, c_, g_);
     float w = float(cnt[c]) * inv;
@@ -616,11 +622,11 @@ void main() {
   int id = int(v_misc.x + 0.5);
   int kind = int(v_misc.y + 0.5);
   if (kind == 8 && stroke_cut(id)) discard;
-  ivec2 base = ivec2(gl_FragCoord.xy) * TS;
+  ivec2 base = ivec2(gl_FragCoord.xy) * TN;            /* TN = SS / TS: G-buffer samples per side under this fragment */
   float vis = 0.0;
-  for (int j = 0; j < TS; j++) for (int i = 0; i < TS; i++)
+  for (int j = 0; j < TN; j++) for (int i = 0; i < TN; i++)
     vis += texelFetch(gdepth, base + ivec2(i, j), 0).r > gl_FragCoord.z ? 1.0 : 0.0;
-  vis /= float(TS * TS);
+  vis /= float(TN * TN);
   if (vis <= 0.0) discard;
   float alpha;
   vec3 basec = base_color(id, alpha);

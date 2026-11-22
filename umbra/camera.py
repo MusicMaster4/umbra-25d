@@ -178,6 +178,15 @@ class Camera:
 
     # ------------------------------------------------------------------ evaluation
     def state(self, t):
+        memo = getattr(self, "_memo", None)              # set while the scene is being baked (Scene._finalize): every label and
+        if memo is not None and t in memo:               # overlay node asks for the camera of each frame, dozens of times
+            return memo[t]
+        st = self._state(t)
+        if memo is not None:
+            memo[t] = st
+        return st
+
+    def _state(self, t):
         pos, look = self.pos.at(t), self.look.at(t)
         if np.linalg.norm(look - pos) < 1e-6:
             look = pos + np.array([0, 1.0, 0])

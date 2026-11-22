@@ -196,7 +196,12 @@ def setup_render(scene, look, q):
         e.fast_gi_distance = 1.6
         e.fast_gi_quality = 0.5
         e.shadow_ray_count = q.get("shadow_rays", 2)
-        e.shadow_step_count = 8
+        e.shadow_step_count = q.get("shadow_steps", 8)
+        e.shadow_pool_size = str(q.get("shadow_pool", 512))          # MB of video memory for shadow pages
+        e.fast_gi_resolution = str(q.get("gi_res", 2))
+        e.fast_gi_ray_count = q.get("gi_rays", 2)
+        e.fast_gi_step_count = q.get("gi_steps", 8)
+        e.ray_tracing_options.resolution_scale = str(q.get("rt_res", 2))
     except Exception as ex:
         print("[umbra] eevee option skipped:", ex)
     mb = look.motion_blur if q.get("motion_blur", True) else 0

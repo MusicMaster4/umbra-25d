@@ -4,7 +4,7 @@ from collections import OrderedDict
 import numpy as np
 import bpy
 
-LINT_Q = dict(scale=0.25, samples=8, motion_blur=False, rt=False, fps_div=1)
+LINT_Q = dict(scale=0.25, samples=8, motion_blur=False, rt=False, fps_div=1, fixed=True)
 
 
 def load_scene_class(path, cls_name=None):
@@ -219,8 +219,8 @@ def _render_frame(s, frame, path, overlay=None):
 
 # ---------------------------------------------------------------------------------------------- live engine
 def _live_q(quality):
-    from umbra.scene import QUALITY
-    return dict(QUALITY[quality]) if isinstance(quality, str) else dict(quality)
+    from umbra.quality import quality_settings
+    return quality_settings(quality)
 
 
 def _live_plan(cls, a):
@@ -272,7 +272,9 @@ def _live_bake(cls, a):
 
 def _live_encoder(a, W, H, rate, grain):
     import subprocess
-    if a.get("encoder") == "nvenc":
+    if a.get("encoder") == "nvenc_fast":               # preview: the quickest preset, a smaller file
+        codec = ["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "24", "-b:v", "0"]
+    elif a.get("encoder") == "nvenc":
         codec = ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "17", "-b:v", "0"]
     elif a.get("encoder") == "x264slow":
         codec = ["-c:v", "libx264", "-preset", "slow", "-crf", str(a.get("crf", 16)), "-tune", "film"]
@@ -298,7 +300,8 @@ def _live_render(cls, a):
     print("UMBRA_INFO " + json.dumps(info))
     sys.stdout.flush()
     st = live.Static(s)
-    R = live.Renderer(s, st, ss=a.get("ss", 4))
+    R = _live_renderer(s, st, a.get("ss") or 4)
+    R.profile = bool(os.environ.get("UMBRA_LIVE_PROFILE"))
     t_ready = time.time() - t0
     grain = info["grain"] if a.get("grain") is None else a["grain"]
     enc = _live_encoder(a, R.W, R.H, s.fps / div, grain)
@@ -335,6 +338,18 @@ def _live_render(cls, a):
           f"waited {t_wait:.1f}s for bakes | " + " ".join(f"{k} {v / max(done, 1) * 1000:.2f}" for k, v in R.times.items()))
 
 
+def _live_renderer(s, st, ss=4):
+    """The live Renderer with the scene's quality settings (`--set live_ss=3 live_mask=1 ...`):
+    live_ss = geometry samples per pixel side, live_mask = pixels per shadow/occlusion sample side (2 = quarter
+    resolution, 1 = full), live_taps = depth-of-field taps, live_shstep = 2 halves the soft-shadow taps."""
+    from umbra import live
+    q = s.q
+    R = live.Renderer(s, st, ss=int(q.get("live_ss", ss)), ts=int(q.get("live_ts", 2)), taps=int(q.get("live_taps", 48)),
+                      shstep=int(q.get("live_shstep", 1)), ms=int(q.get("live_mask", 2)), preview=bool(q.get("live_preview", 0)))
+    R.glow_post = bool(q.get("live_glow_post", 1))
+    return R
+
+
 def _live_stills(cls, quality, times, ss=4):
     """Frames at the given times through the live renderer -> [(time, uint8 array H x W x 3, top row first)]."""
     from umbra import live
@@ -343,7 +358,7 @@ def _live_stills(cls, quality, times, ss=4):
     s = _live_scene_plain(cls, quality, sorted(set(frames + [f + 1 for f in frames])))
     st = live.Static(s)
     T = live.tables(s, s.baker, st)
-    R = live.Renderer(s, st, ss=ss)
+    R = _live_renderer(s, st, ss)
     out = []
     for t, f in zip(times, frames):
         px = R.frame(T, T.frames.index(f))
@@ -429,6 +444,8 @@ def run(a):
         print("UMBRA_TIMES " + json.dumps(times))
         sys.stdout.flush()
         q = dict(scale=a.get("scale", 0.25), samples=12, motion_blur=False, rt=True, fps_div=1, flags=True)
+        if _live_q(a.get("quality") or "normal").get("live_preview"):
+            q["live_preview"] = 1
         s, shots = _live_stills(cls, q, times)
         cols = a.get("cols", 4)
         rows = (len(shots) + cols - 1) // cols
@@ -519,8 +536,8 @@ def run(a):
             cks, job = [(a["f0"], a["f1"])], 0
         else:
             cks, job = chunks(f0, f1, a.get("jobs", 1)), a.get("job", 0)
-        from umbra.scene import QUALITY
-        div = (QUALITY[a["quality"]] if isinstance(a["quality"], str) else a["quality"]).get("fps_div", 1)
+        from umbra.scene import quality_settings
+        div = quality_settings(a["quality"]).get("fps_div", 1)
         print("UMBRA_INFO " + json.dumps(dict(_info(cls), frames=[f0, f1], jobs=len(cks), step=div)))
         sys.stdout.flush()
         if job >= len(cks):

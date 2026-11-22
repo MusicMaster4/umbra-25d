@@ -1,7 +1,7 @@
 # umbra — agent guide
 
-You write one Python file with a `Scene` subclass; `umbra` builds it in Blender (headless, EEVEE on the GPU)
-and renders an mp4. No Blender knowledge needed.
+You write one Python file with a `Scene` subclass; `umbra` builds it in Blender (headless, on the GPU) and renders
+an mp4. No Blender knowledge needed.
 
 ## Loop (do exactly this)
 
@@ -9,18 +9,23 @@ and renders an mp4. No Blender knowledge needed.
 python -m umbra lint   scenes/my_scene.py          # 0. build + all checks, no rendering, no GPU (~5 s). Fix the flags.
 python -m umbra physics scenes/my_scene.py         # 0b. contact + collision MEASURED on the posed meshes (10-90 s, no GPU). Must
                                                    #     say "0 over the limit" before a final render - see Physical integrity.
+python -m umbra render scenes/my_scene.py -q preview   # 0c. the WHOLE film in seconds (no lighting, 960x540) ->
+                                                   #     out/my_scene_preview.mp4. Is the staging and the motion right?
 python -m umbra sheet  scenes/my_scene.py          # 1. ONE image: 12 timestamped frames across the film. Look at it.
 python -m umbra sheet  scenes/my_scene.py -t 4.2 -t 4.4 -t 4.6 -t 4.8 --cols 4   # zoom in on a moment / fast event
-python -m umbra still  scenes/my_scene.py -t 6.5    # 2. one full-quality frame (text legibility, detail)
-python -m umbra render scenes/my_scene.py           # 3. final 1080p mp4 -> out/my_scene.mp4  (about 0.6 s per frame: ~6 min / 20 s)
-python -m umbra render scenes/my_scene.py --range 8 11   # re-render a span; its frames match the full film's
-python -m umbra render scenes/my_scene.py --fast    # same film in 10-25 s through umbra's own real-time renderer
-python -m umbra sheet  scenes/my_scene.py --fast    # (--fast works on sheet and still too)
+python -m umbra still  scenes/my_scene.py -t 6.5    # 2. one full-size frame (text legibility, detail)
+python -m umbra render scenes/my_scene.py           # 3. the 1080p mp4 -> out/my_scene.mp4  (quality normal: about half a
+                                                    #    minute per minute of film)
+python -m umbra render scenes/my_scene.py --range 8 11   # render a span only
+python -m umbra render scenes/my_scene.py -q premium     # only when asked for: Blender's EEVEE lighting, ~6 min per minute
+python -m umbra render scenes/my_scene.py -q ultra       # only when asked for: the most detailed picture, ~20-25 min per minute
 python -m umbra api trail                           # exact signature + docstring of anything (no Blender needed)
 python -m umbra check out/my_scene.mp4              # flicker meter for a finished video (render runs it for you)
 ```
 
-`sheet` takes 5-15 s: iterate there, never on full renders. Short events (a flash, a hit) fall between the 12
+Four qualities, one flag (`-q`, on `render`, `sheet` and `still`): `preview` to see that the film moves as written,
+`normal` (the default) to deliver, `premium` and `ultra` only when the user asks for them. `sheet` takes 5-15 s:
+iterate there and on `-q preview`, never on full renders. Short events (a flash, a hit) fall between the 12
 default samples — pass their times with `-t`. Text is too small to judge on a sheet: use `still`, or
 `sheet --scale 0.5 --cols 3`. Errors print a normal traceback pointing at your scene file; `warning:` lines are
 preflight notes (see Safeguards). `s.log(x)` prints values while building. Full signature list: `docs/API.md`.
@@ -314,13 +319,17 @@ Known `engine` row: on the first step of a walk the toe dips up to 3 cm into the
 - `flat` things fade with a little grain (they glow); for a soft translucent thing use `mat="fill"`.
 - Hide what a later shot must not see (`node.hide(t)`), or build the second set far away.
 - Escape hatch: every Node has `.obj` (the Blender object); `s.on_frame(fn)` runs `fn(t)` before each frame.
-- `--fast` is a second renderer, not a faster setting: close to the normal picture (same staging, colours, text, glow,
-  soft shadows, depth of field) but drawn by umbra itself, so it has no bounced light and its shadows, blur and
-  reflections are its own versions. Use it to iterate and for drafts; deliver with the normal render unless told
-  otherwise. It only draws what umbra built: `s.on_frame` hooks that edit Blender data (other than umbra's own text
-  counters) and things animated by Blender modifiers are not applied.
-- Render speed needs nothing from you. Two things only if you are chasing a difference: `render --safe` renders every
-  frame from scratch the slow way, and class attr `solid_shadows = False` redraws shadows for every sample (the
-  default draws solid shadows once per frame when no shadow caster in the film is ever see-through). `-j` above 2
-  rarely helps on one GPU and is cut to what video memory holds.
+- Two renderers stand behind the four qualities. `preview` and `normal` are umbra's own real-time renderer:
+  `normal` has the lights, soft shadows, depth of field, motion blur, glow and text of the scene, drawn by umbra's
+  own shaders (no bounced light; near-black areas come out a little lighter than in EEVEE); `preview` is the same
+  geometry, silhouettes and text with no lighting at all, at half size. `premium` and `ultra` are Blender's EEVEE
+  (4 and 32 samples). `sheet` and `still` use the renderer of their `-q` (normal unless you say otherwise), so what
+  you check is what `render` draws. The real-time renderer only draws what umbra built: `s.on_frame` hooks that edit
+  Blender data (other than umbra's own text counters) and things animated by Blender modifiers are not applied -
+  render those films with `-q premium`.
+- Render speed needs nothing from you. `render` picks the worker and job counts (EEVEE jobs are cut to what video
+  memory holds) and runs the staging checks and the flicker meter next to a full render; `-q preview` and `--range`
+  skip those checks, so run `lint` yourself. `--set key=value` overrides one setting of a quality for one render
+  (e.g. `-q premium --set samples=12`). For EEVEE only: `render --safe` renders every frame from scratch the slow
+  way, and class attr `solid_shadows = False` redraws shadows for every sample.
 - Don't read `umbra/` source; ask `python -m umbra api <word>` instead.
