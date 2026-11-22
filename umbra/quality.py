@@ -20,6 +20,10 @@ QUALITY = {
                     backend="vulkan", jobs=2),
 }
 DEFAULT = "normal"
+# every setting a quality (or `--set`) may carry
+KEYS = {"engine", "scale", "samples", "motion_blur", "rt", "fps_div", "backend", "jobs", "upscale",
+        "shadow_rays", "shadow_steps", "shadow_pool", "gi_res", "gi_rays", "gi_steps", "rt_res",
+        "live_ss", "live_ts", "live_mask", "live_taps", "live_shstep", "live_glow_post", "live_preview"}
 # names from before the qualities were renamed, and other spellings
 ALIASES = {"final": "ultra", "ultra-premium": "ultra", "ultra_premium": "ultra", "ultrapremium": "ultra", "draft": "preview",
            "fast": "normal", "live": "normal", "default": "normal"}

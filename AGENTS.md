@@ -104,7 +104,7 @@ glow_size dof miniature vignette grain aberration motion_blur exposure text text
   see a hot blob.
 - `miniature` (0–1) widens the aperture with distance so far shots still blur (tilt-shift). `fstop` in the camera
   is a real f-number: lower = blurrier.
-- Class attr `ground = False` removes the floor (space, sea, sky). `s.sky(horizon, glow=)` adds a gradient sky.
+- Class attr `ground = False` removes the floor (space, sea, sky). `s.sky(horizon, glow=)` adds a gradient sky (`glow` = a colour, or a number: the horizon colour that many times brighter).
 
 ## Geometry
 
@@ -148,7 +148,8 @@ Eases: `linear in out inout soft expo back elastic bounce spring in2 out2` or a 
 p = s.person(at=(x, y), color=RED, pose="stand", heading=0, face=(x, y),
              build="man|woman|slim|heavy|child", hair="short|long|bob|bun|pony|curly|afro|spiky|mohawk|bald",
              hat="tophat|fedora|cap|helmet|bobby|beanie|hood|crown|chef", outfit="dress|skirt|gown|robe|coat|backpack",
-             height=1.75, light=None)      # defaults: man, short hair. light = spill watts (0 = off); mat="clay" = lit mannequin
+             height=1.75, light=None)      # defaults: man, short hair, 1.75 m (a child: 1.15 m). light = spill watts
+                                           # (0 = off); mat="clay" = lit mannequin
 ```
 
 - `p.pose(name, t, dur, mirror=False, **joints)` — a named pose replaces the whole body; joints-only
@@ -168,16 +169,19 @@ p = s.person(at=(x, y), color=RED, pose="stand", heading=0, face=(x, y),
   value `(x, y, z, surface_height)` to rest the palm flat on a surface that high above the person's floor.
 - `p.sit(t, seat=0.46, pose="sit", step=0, table=None)` — seated from the start: put the person **at** the seat,
   same heading as the chair. `table=0.75` lays both hands flat on a top that high (wrists above it, forearms level). Sitting down on camera: stand them 0.35 m in front of the seat and pass `step=0.35` (they hinge
-  forward and back onto it). `p.stand(t, step=0.3)` leans, rises and ends clear of the seat.
+  forward and back onto it). `p.stand(t, step=0.3)` leans, rises and ends clear of the seat. Both feet stay planted on the floor
+  through sitting down and standing up; `pose="sit_back"` leans on whatever is behind the seat (on a stool: a slight
+  balanced lean).
 - **Locomotion templates** — `p.walk(to | [points], t, dur=None, style="walk")`, `p.run(...)`. Styles: `stroll walk
   march carry sneak limp trudge drunk jog run sprint`. Each foot follows a real path (pinned to the ground in stance,
-  heel peel-off, swing arc) and the legs are solved by IK, so feet never slide or sink; a walk asked to cover ground
+  heel peel-off, swing arc) and the legs are solved by IK, so feet never slide or sink - the first step starts from
+  where the figure stands and the last one brings the feet together where it stops; a walk asked to cover ground
   too fast becomes a jog/run by itself. It eases in/out, turns to face travel, **routes around furniture** (`avoid=False`
   to go straight) and sets `.t_end`. The cycle is layered on the current pose: walk from `stand`; from `carry` the
   arms stay on the load. `p.pace(style, t, dur)` = same cycle on the spot (treadmill, or riding something that moves).
 - **Action templates** — `p.act(name, t, dur=None, ...)` plays a full move and returns to the previous pose
   (`.t_end` = when it finishes): `jump(height, dist) hop pick_up(target) throw punch kick wave clap cheer celebrate
-  bow shrug look_around check_watch facepalm point(target) stumble flinch dance climb(height) sit_down stand_up
+  bow shrug look_around check_watch facepalm point(target) stumble flinch dance climb(height) sit_down(seat, step=0.35) stand_up(step=0.3)
   knock drink type wait`. Prefer these over hand-keyed pose sequences.
 - `p.turn(point | node | degrees, t)` · `p.look_at(target, t, hold)` · `p.reach("l"|"r", target, t, hold)` · `p.release("r", t)`
 - `p.gesture(kind, t, dur)`: `talk nod shake laugh tremble struggle breathe_hard wave sway type chew`
@@ -193,14 +197,15 @@ p = s.person(at=(x, y), color=RED, pose="stand", heading=0, face=(x, y),
 ## Camera (`s.cam`)
 
 `set(pos, look, lens, fstop, focus, roll, ortho)` · `to(..., t, dur, ease)` · `cut(t, pos, look, lens)` hard cut
-`frame([targets], az=-35, el=28, lens=40, t=None)` — put the camera where everything listed fits
+`frame([targets], az=-35, el=28, lens=40, t=None)` — put the camera where everything listed fits (whole bodies in the
+pose they have then, props by their bounding box)
 `orbit(deg, t, dur, rise, zoom)` around the look point · `push(amount, t, dur)` moves the camera toward the look
 point (0.3 = 30 % closer; negative pulls back)
-`track(node, t)` keep aiming at it · `follow(node, offset=(dx, dy, dz), t, dur, blend, local=False)` chase cam:
+`track(node, t)` keep aiming at it (a person: at the chest) · `follow(node, offset=(dx, dy, dz), t, dur, blend, local=False)` chase cam:
 moves the camera only (pair with `look=node`); `local=True` = offset in the node's own axes
 `shake(amp, t, dur)` · `handheld(amount)`. Later calls take over from earlier ones on the same property.
 `look` may be a point, a Node or an anchor (then it tracks). Lens: 24–35 wide, 50 normal, 85+ compressed.
-`ortho=20` = orthographic, 20 m wide.
+`ortho=20` = orthographic, 20 m wide (per shot: a `cut` may go from a lens to ortho and back).
 
 ## Lights
 
@@ -220,6 +225,7 @@ minor ones (kit candles already do).
 - `s.counter((a, b) | fn(scene_t), "{:,.0f} m", at, t, dur, out)` · `s.clock("23:58:07", at, t, rate=1)` · `s.title(body, sub, t, out)`
 - `s.line2d(a, b, t)` `s.rect(at, size)` `s.frame(at, size)` `s.dot(target)` `s.focus(target, r, t, out)` (ring that locks on)
 - `s.fade_from("black", 0, 1)` `s.fade_to("black", t, dur)` `s.flash(t, strength=0.5)` `s.letterbox(0.105)`
+  (captions, stamps, counters, clocks and labels move inside the bars; text is always drawn over them)
 
 ## Kit (props; all take `at`, `rot`, `color`, `mat`; `python -m umbra api <name>` for options)
 
@@ -254,7 +260,15 @@ a mover) · `s.arrow(points, t)` · `s.ring(at, r, t, repeat=3)` · `s.zone(pts 
 
 - **Normals**: every mesh is cleaned on build — degenerate faces dropped, closed shells re-wound outward.
 - **Z-fighting**: the stage floor sits 4 mm below z=0; flat things sharing a plane (decals, rugs, markings, slabs)
-  are stacked a few mm apart in creation order; kit decals (windows, lights) are proud of their walls.
+  are stacked a few mm apart in creation order; kit decals (windows, lights) and door frames are proud of their walls.
+  What that cannot fix is flagged by `lint` / `sheet` / `render`, like clipping, and circled in magenta on sheets:
+  `z-fighting? 'poster' (line 12) and 'wall' (line 10) lie in the same plane, overlapping by 0.96 m2 near (-1.5, 2.9, 1.6)`.
+  It means two surfaces that look different sit in one plane (within 1.5 mm) and overlap: a sheet pressed flat on a
+  wall, a panel flush with it, two tops of equal height, two parts of one `Mesh` painted differently, or a thing that
+  moves level with another and rests there. They would flicker against each other. Fix: move one of them at least
+  5 mm along the surface's normal (or hide the one that is replaced); `a.allow(b)` if it is intended; class attr
+  `check_zfight = False` switches the check off. Faces that look the same, undersides on the floor, and faces
+  touching back to back are never flagged.
 - **Depth precision**: the camera's near/far planes are fitted to the scene every frame (smoothed, so no popping).
 - **Teleports**: instant jumps (`show/hide`, `move(dur=0)`, `cam.cut`, and camera jumps you forgot to `cut`) are
   keyed as hard steps, so motion blur never smears across them.
@@ -301,8 +315,7 @@ around the worst moments) and its real vertices are tested. One row per pair, wi
 | `hand` | a hand's distance from what it holds, and from its `reach()` target | 3 cm |
 
 Status: `FAIL` (over the limit - fix the staging), `declared` (over the limit on a pair you covered with `allow()` or
-`solid=False`: these do NOT switch the measurement off, the row stays so that someone looks), `engine` (a known umbra
-limitation, see below), `ok`. The command exits with code 2 while any row is `FAIL`, writes
+`solid=False`: these do NOT switch the measurement off, the row stays so that someone looks), `ok`. The command exits with code 2 while any row is `FAIL`, writes
 `out/<scene>_physics.txt` / `.json`, and prints the `sheet -t ...` line for the flagged moments (`--stills` renders
 them full size). Declare `node.rests_on(surface)` for everything that lies or stands on something other than the
 plain floor (an animal in a truck bed, a crate on a jetty): then a gap is a `floating` row instead of nothing.
@@ -310,7 +323,6 @@ plain floor (an animal in a truck bed, a crate on a jetty): then a gap is a `flo
 A zero here is necessary, not sufficient: it cannot tell whether teeth close on the right thing or whether the action
 reads as what the narration says. Look at the frames. If an action cannot be staged so that it passes, simplify it
 (fewer people, an angle that shows the real contact, a cut) - do not hide it with `allow` or `solid=False`.
-Known `engine` row: on the first step of a walk the toe dips up to 3 cm into the floor for a few frames.
 
 ## Gotchas
 

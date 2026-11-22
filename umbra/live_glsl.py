@@ -644,7 +644,11 @@ void main() {
   }
   alpha = clamp(alpha, 0.0, 1.0) * vis;
   o_color = vec4(c_ * alpha, alpha);
-  o_glow = vec4(g_ * alpha, alpha);
+  /* A veil that does not glow itself (smoke, glass, a fading clay prop, a light cone) dims the colour behind it but
+     not the glow: fire keeps blooming through its smoke, as it does in EEVEE, where blended materials leave the glow
+     pass alone. Things that glow take the place of what is behind them in the glow layer too. */
+  bool glows = kind != 11 && ot(objtex, id, 9).z >= 0.5;
+  o_glow = vec4(g_ * alpha, glows ? alpha : 0.0);
 }
 """
 

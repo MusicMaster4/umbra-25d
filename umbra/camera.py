@@ -21,6 +21,68 @@ def _target(x):
     return lambda t: p
 
 
+def _is_person(x):
+    return type(x).__name__ == "Person" and hasattr(x, "part")
+
+
+def _aim(x):
+    """Like _target, for what the camera looks at / focuses on: a person is aimed at the chest, not the feet.
+    (Other Nodes keep their origin: existing shots aim at vehicles that way.)"""
+    if _is_person(x):
+        return x.anchor("chest")
+    return _target(x)
+
+
+def _extent(x, t):
+    """World points whose bounding box is what `x` occupies at time t: a person's whole body in its current pose
+    (soles to the top of the head, with a little flesh around the joints), a mesh node's bounding box (with its
+    children), a group's children; a point / anchor stays a point."""
+    if _is_person(x):
+        k = float(getattr(x, "height", 1.75)) / 1.75
+        pts = []
+        for name, part in x.part.items():
+            if name.startswith(("fing", "tip")):
+                continue
+            pts.append(part.world(t))
+        sk = x.sk
+        hc = np.asarray(sk.head_c, float)
+        top = 0.13 + (0.1 if getattr(x, "_asm_key", (None,) * 3)[2] else 0.0)     # a hat adds a little
+        pts.append(x.part["head"].world(t, (hc[0], hc[1], hc[2] + top)))
+        pts.append(x.part["head"].world(t, (hc[0], hc[1] + 0.11, hc[2])))
+        for s in "lr":
+            ah = float(sk.ankle_h)
+            pts.append(x.part["foot_" + s].world(t, (0, -0.06, -ah)))
+            pts.append(x.part["foot_" + s].world(t, (0, 0.2, -ah)))
+            pts.append(x.part["hand_" + s].world(t, (0, 0, -float(sk.L_HAND))))
+        P = np.array(pts)
+        pad = 0.1 * k                                     # flesh around the joints
+        out = [P]
+        for dx, dy in ((pad, 0), (-pad, 0), (0, pad), (0, -pad)):
+            out.append(P + np.array([dx, dy, 0.0]))
+        return np.vstack(out)
+    if hasattr(x, "matrix") and hasattr(x, "world"):
+        pts = []
+        obj = getattr(x, "obj", None)
+        if obj is not None and getattr(obj, "type", None) == "MESH" and len(obj.data.vertices):
+            co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+            obj.data.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            lo, hi = co.min(axis=0), co.max(axis=0)
+            m = x.matrix(t)
+            for cx in (lo[0], hi[0]):
+                for cy in (lo[1], hi[1]):
+                    for cz in (lo[2], hi[2]):
+                        pts.append(m[:3, :3] @ np.array([cx, cy, cz], float) + m[:3, 3])
+        for ch in getattr(x, "children", ()):
+            if getattr(ch, "is_overlay", False) or type(ch).__name__ in ("PartNode", "Particle", "LightNode"):
+                continue
+            pts.extend(_extent(ch, t))
+        if not pts:
+            pts.append(x.world(t))
+        return np.array(pts, dtype=float).reshape(-1, 3)
+    return np.array([_target(x)(t)], dtype=float)
+
+
 class Camera:
     def __init__(self, scene, obj):
         self.scene = scene
@@ -43,7 +105,7 @@ class Camera:
             self.pos.set(p, t) if jump else self.pos.to(p, t, dur, ease)
         if look is not None:
             if callable(look) or hasattr(look, "world"):
-                f = _target(look)
+                f = _aim(look)
                 if jump:
                     self.look.fn(lambda u, start, f=f, t=t: f(t + u * 1e6), t, 1e6, "linear")
                 else:
@@ -57,7 +119,7 @@ class Camera:
                 tr.set(float(v), t) if jump else tr.to(float(v), t, dur, ease)
         if focus is not None:
             if callable(focus) or hasattr(focus, "world"):
-                f = _target(focus)
+                f = _aim(focus)
                 self.focus.fn(lambda u, start, f=f, t=t: float(np.linalg.norm(f(t + u * 1e6) - self.pos.at(t + u * 1e6))), t, 1e6, "linear")
             else:
                 self.focus.set(float(focus), t) if jump else self.focus.to(float(focus), t, dur, ease)
@@ -101,7 +163,7 @@ class Camera:
 
     def track(self, target, t=0.0, dur=1e6, blend=0.6, offset=(0, 0, 0)):
         """Keep looking at a moving Node / anchor from t for dur seconds (eases in over `blend`)."""
-        f = _target(target)
+        f = _aim(target)
         off = v3(offset)
 
         def g(u, start):
@@ -137,25 +199,68 @@ class Camera:
     def frame(self, targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease="inout"):
         """Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0).
         az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle.
-        t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur."""
+        t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur.
+        A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point.
+        The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account."""
         tt = 0.0 if t is None else t + dur
-        pts = np.array([_target(x)(tt) for x in targets])
-        c = (pts.min(axis=0) + pts.max(axis=0)) / 2
-        a, e = math.radians(az), math.radians(el)
-        back = np.array([math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)])     # centre -> camera
-        right = norm(np.cross(-back, np.array([0, 0, 1.0])))
-        up = np.cross(right, -back)
-        W, H = self.scene.W, self.scene.H
-        th, tv = self.sensor / (2 * lens), self.sensor / (2 * lens) * H / W
-        d = 0.5
-        for p in pts:
-            r = p - c
-            depth = float(np.dot(r, back))
-            d = max(d, depth + abs(float(np.dot(r, right))) * margin / th, depth + abs(float(np.dot(r, up))) * margin / tv)
-        pos = c + back * d
-        if t is None:
-            return self.set(pos=pos, look=c, lens=lens)
-        return self.cut(t, pos=pos, look=c, lens=lens) if dur <= 0 else self.to(pos=pos, look=c, lens=lens, t=t, dur=dur, ease=ease)
+        targets = list(targets)
+        memo = []
+
+        def solve():
+            if memo:
+                return memo[0]
+            pts = np.vstack([_extent(x, tt) for x in targets])
+            lo, hi = pts.min(axis=0), pts.max(axis=0)
+            c = (lo + hi) / 2
+            a, e = math.radians(az), math.radians(el)
+            back = np.array([math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)])     # centre -> camera
+            right = norm(np.cross(-back, np.array([0, 0, 1.0])))
+            up = np.cross(right, -back)
+            W, H = self.scene.W, self.scene.H
+            th, tv = self.sensor / (2 * lens), self.sensor / (2 * lens) * H / W
+            def place(c):
+                d = 0.5
+                for p in pts:
+                    r = p - c
+                    depth = float(np.dot(r, back))
+                    d = max(d, depth + abs(float(np.dot(r, right))) * margin / th, depth + abs(float(np.dot(r, up))) * margin / tv)
+                return c + back * d
+            fwd = -back
+            for _ in range(3):                   # aim at the middle of what the frame shows, not just of the box
+                pos = place(c)
+                x_, y_ = [], []
+                for p in pts:                    # where every point lands on the image (tan units)
+                    r = p - pos
+                    z = max(float(np.dot(r, fwd)), 1e-3)
+                    x_.append(float(np.dot(r, right)) / z)
+                    y_.append(float(np.dot(r, up)) / z)
+                ox, oy = (min(x_) + max(x_)) / 2, (min(y_) + max(y_)) / 2
+                dist = float(np.linalg.norm(c - pos))
+                c = c + right * ox * dist + up * oy * dist
+            memo.append((place(c), c))
+            return memo[0]
+
+        def P(u, start):
+            return solve()[0]
+
+        def C(_t):
+            return solve()[1]
+        t0 = 0.0 if t is None else float(t)
+        if t is not None and dur <= 0:
+            self.cut(t0, look=C, lens=lens)
+        else:
+            self._apply(t0, 0.0 if t is None else dur, ease, None, C, lens, None, None, None, None)
+        if t is None or dur <= 0:
+            if t0 <= 0 and not self.pos.segs:
+                self.pos.fn(P, 0.0, 1e6, "linear")
+            else:
+                self.pos.fn(P, t0, 1e6, "linear")
+                if t0 > 0:
+                    self.pos.jumps.append(t0)
+        else:
+            self.pos.fn(lambda u, start: start + (solve()[0] - start) * u, t0, dur, ease)
+            self.pos.fn(P, t0 + dur, 1e6, "linear")
+        return self
 
     def shake(self, amp=0.08, t=0.0, dur=0.7, freq=16.0, decay=True):
         """Impact shake. amp in metres at the look point."""
@@ -228,10 +333,23 @@ class Camera:
         o.location = locs[0]; o.rotation_quaternion = quats[0]
         d.lens = lens[0]
         d.sensor_width = self.sensor
-        if ort[0] > 0:
-            d.type = "ORTHO"; d.ortho_scale = ort[0]
-        use_dof = max(fst) > 0 and ort[0] <= 0
-        d.dof.use_dof = use_dof
+        # Orthographic or lens is a property of each frame (a film may cut from one to the other), not of the film:
+        # deciding it from the first baked frame made a shot come out differently in a sheet and in the render.
+        is_o = [x > 0 for x in ort]
+        d.type = "ORTHO" if is_o[0] else "PERSP"
+        if any(is_o):
+            last = next(x for x in ort if x > 0)
+            for i, x in enumerate(ort):                      # lens frames carry the nearest ortho width along (never 0)
+                last = x if x > 0 else last
+                ort[i] = last
+            d.ortho_scale = ort[0]
+            if not all(is_o):
+                B.scalar(d, "type", [1.0 if v else 0.0 for v in is_o], const=True)
+        dof_on = [f > 0 and not v for f, v in zip(fst, is_o)]
+        use_dof = any(dof_on)
+        d.dof.use_dof = dof_on[0]
+        if use_dof and not all(dof_on):
+            B.scalar(d, "dof.use_dof", [1.0 if v else 0.0 for v in dof_on], const=True)
         if use_dof:
             mini = self.scene.look.miniature                 # widen the aperture with distance (tilt-shift feel)
             fst = [(f * min(1.0, 4.0 / max(fo, 1e-3)) ** mini if f > 0 else 64.0) for f, fo in zip(fst, foc)]
@@ -240,7 +358,7 @@ class Camera:
         B.vec(o, "location", locs)
         B.vec(o, "rotation_quaternion", quats)
         B.scalar(d, "lens", lens)
-        if ort[0] > 0:
+        if any(is_o):
             B.scalar(d, "ortho_scale", ort)
         if use_dof:
             B.scalar(d, "dof.aperture_fstop", fst)

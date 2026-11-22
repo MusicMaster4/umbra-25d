@@ -423,6 +423,12 @@ class FxMixin:
         if outline:
             ol = self.path([(p[0], p[1], z + 0.01) for p in pts] + [(pts[0][0], pts[0][1], z + 0.01)], width=0.05, color=col, flat=True,
                            t=t, dur=dur if t is not None else 1.0, name=name + "_edge")
+            # The edge follows the zone: hidden while the zone is hidden, and as opaque as the zone is relative to its
+            # own fill alpha (so zone.opacity / fade_out / hide take the outline with them). Read at evaluation time,
+            # so calls made on the zone after this one count.
+            a0 = max(float(alpha), 1e-6)
+            ol.alpha.add(lambda tt: float(ol.alpha.base(tt)) * (min(float(n.eff_alpha(tt)) / a0, 1.0) - 1.0))
+            ol.vis.add(lambda tt: 0.0 if n.eff_vis(tt) else -1.0)
             n.edge = ol
         return n
 

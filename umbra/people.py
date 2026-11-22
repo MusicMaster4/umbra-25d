@@ -54,8 +54,10 @@ POSES = {
     "arms_open": {"arm_l": (0, 82, 0), "arm_r": (0, 82, 0), "elbow_l": 4, "elbow_r": 4, "head": (6, 0, 0)},
     "sit": {"lift": -0.42, "spine": (4, 0, 0), "leg_l": (86, 5), "leg_r": (86, 5), "knee_l": 88, "knee_r": 88,
             "arm_l": (28, 6), "arm_r": (28, 6), "elbow_l": 55, "elbow_r": 55},
-    "sit_back": {"lift": -0.42, "hips": (-14, 0, 0), "spine": (-4, 0, 0), "head": (10, 0, 0), "leg_l": (82, 9),
-                 "leg_r": (85, 9), "knee_l": 62, "knee_r": 56, "arm_l": (20, 14), "arm_r": (20, 14), "elbow_l": 50, "elbow_r": 50},
+    # sit_back reclines as far as this; sit() then tips the upper body forward until the back rests ON whatever is
+    # behind it (a backrest), or to a balanced slight lean when nothing is (a stool) - see Person._lean_fix
+    "sit_back": {"lift": -0.42, "hips": (-12, 0, 0), "spine": (-3, 0, 0), "head": (9, 0, 0), "leg_l": (68, 9),
+                 "leg_r": (72, 9), "knee_l": 70, "knee_r": 62, "arm_l": (20, 14), "arm_r": (20, 14), "elbow_l": 50, "elbow_r": 50},
     "sit_lean": {"lift": -0.42, "hips": (10, 0, 0), "spine": (22, 0, 0), "head": (-12, 0, 0), "leg_l": (78, 7),
                  "leg_r": (78, 7), "knee_l": 95, "knee_r": 95, "arm_l": (52, 10, 20), "arm_r": (52, 10, 20), "elbow_l": 70, "elbow_r": 70},
     "sit_table": {"lift": -0.42, "hips": (4, 0, 0), "spine": (8, 0, 0), "leg_l": (86, 6), "leg_r": (86, 6),
@@ -237,13 +239,22 @@ def _bump(ph, a, peak, b):
     return _sm((ph - a) / (peak - a)) if ph < peak else _sm((b - ph) / (b - peak))
 
 
-def _gait_pose(G, cyc, env, amp, add, tt, seed, sk=None):
+def _gait_pose(G, cyc, env, amp, add, tt, seed, sk=None, plan=None):
     """One instant of a walk / run cycle. cyc = cycles travelled (fractional), env = 0..1 blend, amp = stride scale.
 
     Each foot follows a path relative to the hips: during stance it slides straight back at exactly the speed the
     body moves forward (so it is pinned to the ground), then the heel peels off, the foot arcs forward and lands.
     Position and speed are continuous at both hand-overs. The leg itself is solved by IK from that path, so knees
-    and hips always bend the anatomical way and the sole never slips or sinks."""
+    and hips always bend the anatomical way and the sole never slips or sinks.
+
+    plan = None: the cycle on the spot (pace()), faded in and out by env.
+    plan = dict(total=cycles of the whole walk, foot=fn(side, a, b, g, dy) -> (out, forward, twist)): a walk that travels.
+    The feet are then planned on the ground instead of under the hips: a foot stands on one spot from the moment it
+    lands until it lifts, the first step starts from where the figure stands and the last one brings the feet
+    together where it stops - real first and last footsteps instead of a cycle fading in under a body that is
+    already moving. `foot` turns "between spot a and spot b, g of the way, dy further forward" into the ankle
+    channel's (out, forward) and the leg twist that keeps the foot pointing the way its spot does; a spot is "start",
+    "end" or a distance along the route (m, for a 1.75 m figure)."""
     sk = sk or default_sk()
     st = G["stance"]
     stride = G["stride"] * amp
@@ -256,13 +267,90 @@ def _gait_pose(G, cyc, env, amp, add, tt, seed, sk=None):
     reach = (sk.L_THIGH + sk.L_SHIN) * 0.985
     yf = min(math.sqrt(max(reach * reach - hz * hz, 0.01)) * 0.93, D * 0.56)     # where the heel lands, ahead of the hip
     yb = yf - D
+    if plan is not None:                               # the planned cycle starts c0 into it (see below): the bob, the
+        w = 2 * math.pi * (cyc + yf / stride)          # sway and the arms keep step with the feet
+        bob = G["bob"] * math.sin(2 * w - 0.4) if flight else -G["bob"] * (0.5 + 0.5 * math.cos(2 * w))
     toe, clear = G["toe"], G["clear"] * (0.7 + 0.3 * amp)
 
     def peel_at(k):                                    # the foot rolls over its ball: the ankle rises and moves forward
         th = math.radians(toe * k)
         return 0.13 * (1 - math.cos(th)) + 0.09 * math.sin(th), 0.13 * math.sin(th) - 0.09 * (1 - math.cos(th))
     y_off, h_off = peel_at(1.0)
-    for side, off in (("l", 0.0), ("r", 0.5)):
+    if plan is not None:
+        # In the steady cycle a planted foot passes under the hip at phase c0 of its stance. Starting the cycle there
+        # puts the left foot exactly where it stands; the right foot, which the steady cycle has in mid-air at that
+        # moment, takes the first step from where it stands. The end mirrors it. Planted feet are `S` apart.
+        total, S = plan["total"], stride
+        c0 = yf / S
+        need = []                                      # (horizontal reach, ankle height) of each foot
+
+        def stance(u):                                 # heel peel-off late in the stance: forward shift, rise, pitch
+            pk = _sm((u - 0.62) / 0.38)
+            dy_, h_ = peel_at(pk)
+            return dy_, h_, -toe * pk
+        for side, off in (("l", 0.0), ("r", 0.5)):
+            q, q_end = cyc + c0 + off, total + c0 + off
+            final = round((total + off) * 2) % 2 == 0      # this foot's last landing is where the figure stops
+            n_last = int(math.floor(total + off + 1e-9))   # its last ordinary landing
+            n = min(int(math.floor(q + 1e-12)), n_last)
+            first = bool(off) and n == 0                   # the right foot before its first landing: flat on its spot
+
+            def spot(i):
+                return "start" if i == 0 else "end" if (final and i == n_last) else (i - off) * S
+            a = spot(n)
+            if n == n_last and not final:                  # the closing step: a short one, landing flat beside the other foot
+                qa, qb, b = n + min(st, q_end - n - 0.25), q_end, "end"
+            elif first:
+                qa, qb, b = max(c0 + off, st), 1.0, spot(1)
+            else:
+                qa, qb, b = n + st, n + 1.0, spot(n + 1)
+            if q < qa:                                     # planted
+                if first:
+                    dy, h, pitch = 0.0, 0.0, 0.0
+                else:
+                    u = (q - n) / st
+                    dy, h, pitch = stance(u)
+                    if n > 0:                              # heel strike, on real landings only
+                        pitch += 9.0 * (1 - _sm(u / (min(0.18, 0.8 * c0 / st) if a == "end" else 0.18)))
+                g = 0.0
+            else:                                          # in the air, from spot a to spot b
+                u = min((q - qa) / max(qb - qa, 1e-9), 1.0)
+                dy0, h0, p0 = (0.0, 0.0, 0.0) if first else stance((qa - n) / st)
+                short = first or (b == "end" and not final)
+                g = _sm(u) if short else u * u * (3 - 2 * u)   # (a step from or to a standstill: up first, then along)
+                if b == "end" and not final:
+                    pitch = p0 * (1 - _sm(u / 0.7))
+                elif first:
+                    pitch = -0.5 * toe * _bump(u, 0.0, 0.3, 0.75) + 9.0 * _sm((u - 0.5) / 0.5)
+                else:
+                    pitch = p0 + (9.0 - p0) * _sm(u)
+                h = h0 * (1 - _sm(u / 0.4)) + ((max(0.75 * clear, 0.06) * math.sin(math.pi * u) ** 1.3) if short else
+                                               clear * math.sin(math.pi * u) ** 2)
+                if G.get("limp") and side == "r":
+                    h *= 0.45
+                dy = dy0 * (1 - g)
+            out, fwd, twist = plan["foot"](side, a, b, g, dy)
+            add("ankle_" + side, (out, fwd, h, 1.0))
+            add("foot_" + side, pitch)
+            add("leg_" + side, (0, 0, twist))              # a planted foot keeps pointing where it landed
+            need.append((math.hypot(out, fwd), h))
+            if flight:
+                add("grip_" + side, 0.4 * env)
+            swing = -math.cos(2 * math.pi * (q % 1.0))
+            add("arm_" + side, (G["arm"] * amp * swing * env, 0, 0))
+            add("elbow_" + side, (G["elb"] + G["esw"] * max(0.0, swing)) * env)
+            if G.get("arms"):
+                add("arm_" + side, (G["arms"][0] * env, G["arms"][1] * env, 0))
+        # the hips ride as low as the gait wants - and never higher than both legs can reach their feet from
+        legs = (sk.L_THIGH + sk.L_SHIN) * 0.993
+        room = min(math.sqrt(max(legs * legs - r * r, 1e-4)) + h_ for r, h_ in need) - (sk.HIP_H + sk.hip[2] - sk.ankle_h)
+        # ...and they are down at walking height by the first landing and until the last foot has landed, however the
+        # speed is eased (the first and last steps are as long as the others); then they come up as the body
+        # arrives over that foot
+        d_, Ld = cyc * S, total * S
+        low = min(_sm(d_ / max((0.5 - c0) * S, 1e-6)), _sm((Ld - d_) / max(1.3 * min(yf, 0.5 * S - (D - yf)), 0.05)))
+        plan["lift"] = min((bob + lift) * max(env, low), room)
+    for side, off in ((("l", 0.0), ("r", 0.5)) if plan is None else ()):
         ph = (cyc + off) % 1.0
         k = env
         if ph < st:                                    # stance
@@ -292,7 +380,7 @@ def _gait_pose(G, cyc, env, amp, add, tt, seed, sk=None):
     if G.get("limp"):
         bob -= 0.03 * max(0.0, math.sin(w + math.pi))
         add("spine", (0, -7 * max(0.0, math.sin(w + math.pi)) * env, 0))
-    add("lift", (bob + lift) * env)
+    add("lift", (bob + lift) * env if plan is None else plan["lift"])
     sway = G["sway"]
     add("hips", (G["lean"] * env, sway * math.sin(w) * env, -G["twist"] * 0.6 * math.cos(w) * env))
     add("spine", (G["lean"] * 0.5 * env, -sway * 0.8 * math.sin(w) * env, G["twist"] * 1.4 * math.cos(w) * env))
@@ -615,17 +703,22 @@ def solve_pose(v, sk=None, world=None, reach=None, look=None):
                     ank[2] += dip * min(aw * 4.0, 1.0)
                     moved = True
             Rt0, knee0 = Rt, knee
-            if moved:
-                Ri, ki = _ik(Hp, Rp.T @ (ank - P[:3, 3]), L_THIGH, L_SHIN, norm(Rt @ np.array([0.0, 1.0, 0.15])))
-                Rt = Ri @ _r3(rz(180.0))                                 # leg convention: the knee folds backwards
-                knee = min(ki, 150.0)
-                if up < 1:
-                    Rt, knee = _qlerp(Rt0, Rt, up), knee0 + (knee - knee0) * up
+            yaw = math.degrees(math.atan2(-Rp[0, 1], Rp[1, 1])) + sgn * float(v[IDX["leg_" + side]][2])
+            flat = _r3(rz(yaw) @ rx(foot * aw))
+            sole = getattr(sk, "sole", None)
+            sole = (np.array([(0.0, sk.toe_y, -sk.ankle_h), (0.0, sk.heel_y, -sk.ankle_h)]) if sole is None
+                    else sole * np.array([sgn, 1.0, 1.0]))
+
+            def leg(target):
+                if target is None:
+                    return Rt0, knee0
+                Ri, ki = _ik(Hp, Rp.T @ (target - P[:3, 3]), L_THIGH, L_SHIN, norm(Rt0 @ np.array([0.0, 1.0, 0.15])))
+                R_, k_ = Ri @ _r3(rz(180.0)), min(ki, 150.0)          # leg convention: the knee folds backwards
+                return (_qlerp(Rt0, R_, up), knee0 + (k_ - knee0) * up) if up < 1 else (R_, k_)
+            Rt, knee = leg(ank if moved else None)
             Rs = Rp @ Rt @ _r3(rx(-knee))
             near = 1.0 - min(max((ank[2] - sk.ankle_h - 0.012) / 0.25, 0.0), 1.0)
             near *= min(max((Rs[2, 2] - 0.45) / 0.3, 0.0), 1.0)          # only while the shin is roughly upright
-            yaw = math.degrees(math.atan2(-Rp[0, 1], Rp[1, 1])) + sgn * float(v[IDX["leg_" + side]][2])
-            flat = _r3(rz(yaw) @ rx(foot * aw))
             if near > 0 and aw < 1:                                      # a foot only sweeping past the floor (a kick) is left alone
                 c = (np.trace((Rs @ _r3(rx(foot))).T @ flat) - 1) / 2
                 off = math.degrees(math.acos(max(-1.0, min(1.0, c))))
@@ -633,6 +726,18 @@ def solve_pose(v, sk=None, world=None, reach=None, look=None):
             lvl = max(near * near * (3 - 2 * near), aw) * up
             if lvl > 0:
                 Ft[:3, :3] = _qlerp(_r3(rx(foot)), Rs.T @ flat, lvl)
+            # The promise, checked on the result: whatever the pose, a gait blending in or out and the levelling above
+            # make of the foot, its sole (the outline of the real mesh: toe, heel, ball) ends on or above the floor. If it
+            # does not, the ankle rises by exactly the overlap - the foot keeps the way it is turned, so it rolls onto
+            # its toe or heel - and the leg is solved again.
+            Rf = Rs @ Ft[:3, :3]
+            for _ in range(2):
+                a_now = P[:3, 3] + Rp @ (Hp + Rt @ np.array([0, 0, -L_THIGH]) + Rt @ _r3(rx(-knee)) @ np.array([0, 0, -L_SHIN]))
+                low = float(a_now[2] + (sole @ Rf[2]).min())
+                if low >= -2e-4:
+                    break
+                Rt, knee = leg(a_now - np.array([0.0, 0.0, low]))
+                Ft[:3, :3] = (Rp @ Rt @ _r3(rx(-knee))).T @ Rf
         Tm = tr(Hp)
         Tm[:3, :3] = Rt
         M["thigh_" + side] = Tm
@@ -752,6 +857,8 @@ def _hat(m, hat, hs, c):
 
 
 _ASM = {}
+_FLESH = {}                 # (body, seated pose) -> how far the flesh reaches below the hip joint
+_BACK = {}                  # (body, seated pose) -> back-of-torso points that can touch a backrest
 
 
 def rest_mats(sk):
@@ -776,6 +883,10 @@ def assemble(build="man", hair="short", hat=None, outfit=None, lod=False, bare=F
         sv = body.shaped(b, build)
         v, faces, W = body.dressed(b, sv, outfit=not (lod or bare))     # clothing shells only matter for a flat outline
         rest = rest_mats(sk)
+        import copy
+        sk = copy.copy(sk)                                                # this build's own soles (shoes, proportions)
+        fr = np.linalg.inv(rest["foot_r"])
+        sk.sole = body.sole(v @ fr[:3, :3].T + fr[:3, 3], W, bones, sk)
         vs, ws, base = [v], [W], len(v)
         hr = body.hair(b, sv, hair, 1.22 if build == "child" else 1.0)      # grown from this head's own scalp
         if hr is not None:
@@ -951,10 +1062,14 @@ class Person(Node):
         self.layers = []                              # (t0, t1, fn(t, v))
         self._reach = {"l": [], "r": []}              # (t0, t1, target_fn, blend)
         self._look = []
+        self._plants = []                             # (t0, t1, fn(t, v)): feet held on the floor through a transition
+        self._grounded = []                           # [t0, t1] spans whose planted feet rest on whatever is under them
+        self._lean = []                               # [t0, t1, pose vector]: reclined seated spans that lean on a backrest
         self._cache = {}
         self.idle = idle
         self._seed = (len(scene._nodes) * 1.37) % 17
         me, bones, self.sk, self._rest = _bpy_body(scene, (build, hair, hat, outfit, mat))
+        self._asm_key = (build, hair, hat, outfit, mat not in ("flat", "fill"))
         self._bones = list(bones)
         self._arel = {b: np.linalg.inv(self._rest[b] if PARENT[b] is None else np.linalg.inv(self._rest[PARENT[b]]) @ self._rest[b])
                       for b in ORDER}
@@ -1047,31 +1162,259 @@ class Person(Node):
         """Sit on something whose top is `seat` metres high. Already seated at the start: put the figure AT the seat
         (same heading as the chair). Sitting down on camera: stand the figure ~0.35 m in front of the seat and pass
         step=0.35 - it hinges forward, backs onto the seat and settles (standing inside a chair first would clip)."""
-        # the hip joint sits 11 cm above the seat: that is how far the flesh under it reaches (measured on the body
-        # meshes with `umbra physics`; at 8.5 cm a seated figure sank 2.5-3.5 cm into every seat)
-        lift = (seat + 0.11) / (self.height / 1.75) - self.sk.HIP_H
+        k = self.height / 1.75
         if table is not None:                        # hands rest flat on a top `table` metres above the floor
-            k = self.height / 1.75
             over.setdefault("hand_l", (-0.16, 0.36, 0.2, table / k))
             over.setdefault("hand_r", (0.16, 0.36, 0.2, table / k))
             pose = "sit_table" if pose == "sit" else pose
+        # The hip joint sits as high above the seat as the flesh under it reaches on THIS body in THIS pose (measured
+        # on the skinned mesh: a heavy build or a forward-tipped pelvis reaches lower than a slim one), less the
+        # 1.3 cm a sitter sinks in (with one fixed 11 cm, heavy and female builds went 3-4 cm into every seat).
+        lift = seat / k + self._flesh(pose_vec(pose, lift=0.0, **over)) - 0.013 - self.sk.HIP_H
+        over = self._feet_down(pose_vec(pose, lift=lift, **over), over)   # soles that reach the floor stand on it
+        self._grounded.append([t if t > 0 else -1e9, 1e9])
+        pv = pose_vec(pose, lift=lift, **over)
+        if float(pv[IDX["hips"]][0]) < -4:           # a reclined seat pose: the back rests on what is behind it
+            self._lean.append([t if t > 0 else -1e9, 1e9, pv])
         if t <= 0 and not self.posetrack.segs:
             return self.pose(pose, t, dur, lift=lift, **over)
+        start = np.array(self.posetrack.at(t), dtype=float)
         self._step(t, dur * 0.7, -step)
         self.pose("crouch", t, dur * 0.5, ease="inout", lift=lift * 0.55, hips=(30, 0, 0), spine=(24, 0, 0), head=(-18, 0, 0),
                   knee_l=70, knee_r=70, leg_l=(62, 6), leg_r=(62, 6), foot_l=0, foot_r=0, arm_l=(30, 10), arm_r=(30, 10))
-        return self.pose(pose, t + dur * 0.5, dur * 0.5, ease="out2", lift=lift, **over)
+        self.pose(pose, t + dur * 0.5, dur * 0.5, ease="out2", lift=lift, **over)
+        return self._plant(t, t + dur, start, np.array(self.posetrack.at(t + dur), dtype=float), slide=(0.62, 1.0))
 
     def stand(self, t=0.0, dur=1.0, step=0.3):
         """Stand up (or return to a neutral standing pose). From a seat it leans forward, rises, and ends `step`
         metres in front of the seat so the legs are clear of it."""
-        cur = self.posetrack.at(t)
+        cur = np.array(self.posetrack.at(t), dtype=float)
+        for g in self._grounded:                     # standing up: the feet leave whatever they rested on
+            if g[1] > t + dur:
+                g[1] = t + dur
+        for g in self._lean:                         # ... and the back leaves the backrest
+            if g[1] > t + dur:
+                g[1] = t + dur
         if t > 0 and float(cur[IDX["lift"]][0]) < -0.2:
             self._step(t + dur * 0.25, dur * 0.75, step)
             self.pose("crouch", t, dur * 0.45, ease="in2", lift=float(cur[IDX["lift"]][0]) * 0.6, hips=(34, 0, 0), spine=(26, 0, 0),
                       head=(-20, 0, 0), knee_l=74, knee_r=74, leg_l=(66, 6), leg_r=(66, 6), foot_l=0, foot_r=0, arm_l=(34, 10), arm_r=(34, 10))
-            return self.pose("stand", t + dur * 0.45, dur * 0.55, ease="out2")
+            self.pose("stand", t + dur * 0.45, dur * 0.55, ease="out2")
+            return self._plant(t, t + dur, cur, pose_vec("stand"), slide=(0.0, 0.38), release=(0.55, 0.92))
         return self.pose("stand", t, dur)
+
+    def _flesh(self, v):
+        """How far this body reaches below its hip joint over a seat (root units), seated in pose vector v."""
+        from . import body
+        u = np.array(v, dtype=float)
+        u[IDX["lift"]] = 0
+        for s in "lr":
+            u[IDX["ankle_" + s]] = 0
+        key = (self._asm_key, tuple(np.round(u[:IDX["hand_l"].start], 1)))
+        cache = _FLESH
+        if key not in cache:
+            vv, _f, W, bones, sk, rest = assemble(*self._asm_key[:4], bare=self._asm_key[4])
+            R = to_root(solve_pose(u, sk))
+            pv = body.skin(vv, W, bones, {b: R[b] @ np.linalg.inv(rest[b]) for b in bones})
+            hip = float(R["pelvis"][2, 3])
+            m = (np.abs(pv[:, 0]) < 0.22) & (pv[:, 1] > -0.22) & (pv[:, 1] < 0.22) & (pv[:, 2] < hip)
+            cache[key] = hip - float(pv[m][:, 2].min()) if m.any() else 0.131
+        return cache[key]
+
+    def _support(self, world, side, tg):
+        """Height (root units, 0..8 cm) of the static solid under a planted foot - the floor plate of a table, a step,
+        a kerb - so a seated sole rests on it instead of in it. tg = the ankle target (hip-relative, as in the pose)."""
+        sgn = -1.0 if side == "l" else 1.0
+        ank = np.array([sgn * (self.sk.hip[0] + tg[0]), self.sk.hip[1] + tg[1], self.sk.ankle_h])
+        sole = self.sk.sole * np.array([sgn, 1.0, 1.0]) if getattr(self.sk, "sole", None) is not None else np.zeros((1, 3))
+        yaw = math.degrees(math.atan2(-world[0, 1], world[1, 1]))
+        pts = ank + sole                                                    # a planted foot points along the body
+        pts = pts[[int(np.argmin(pts[:, 1])), int(np.argmax(pts[:, 1])), int(np.argmin(pts[:, 0])), int(np.argmax(pts[:, 0]))]]
+        sc = float(np.linalg.norm(world[:3, 0]))
+        W = pts @ world[:3, :3].T + world[:3, 3]
+        floor = float(world[2, 3])
+        key = (round(float(world[0, 3]), 3), round(float(world[1, 3]), 3), round(floor, 3), round(yaw, 1), side,
+               round(float(tg[0]), 3), round(float(tg[1]), 3))
+        cache = self.__dict__.setdefault("_support_cache", {})
+        if key not in cache:
+            from mathutils import Vector
+            top = floor + 0.08 * sc
+            best = floor
+            solids = self.scene.__dict__.get("_support_solids")
+            if solids is None:
+                solids = self.scene._support_solids = [(n, lo, hi) for n, st, lo, hi in self.scene._solids() if st]
+            for n, lo, hi in solids:
+                if lo is None or lo[2] > top or hi[2] < floor + 0.004:
+                    continue
+                inn = [p for p in W if lo[0] <= p[0] <= hi[0] and lo[1] <= p[1] <= hi[1]]
+                if not inn:
+                    continue
+                tree = self.scene._bvh(n)
+                if tree is None:
+                    continue
+                mi = np.linalg.inv(n.matrix(0.0))
+                for p in inn:
+                    o = mi[:3, :3] @ np.array([p[0], p[1], top]) + mi[:3, 3]
+                    d = mi[:3, :3] @ np.array([0.0, 0.0, -1.0])
+                    hit = tree.ray_cast(Vector(o), Vector(d / np.linalg.norm(d)), (top - floor) / max(np.linalg.norm(mi[:3, 2]), 1e-9) * 2)
+                    if hit[0] is not None:
+                        z = float((n.matrix(0.0) @ np.append(np.array(hit[0]), 1.0))[2])
+                        if floor < z <= top:
+                            best = max(best, z)
+            cache[key] = (best - floor) / sc
+        return cache[key]
+
+    def _back_points(self, pv):
+        """Root-space points along the back of the torso in seated pose pv (the part that can touch a backrest),
+        and the pelvis joint they turn about when the hips tip."""
+        key = (self._asm_key, tuple(np.round(np.asarray(pv, float)[:IDX["hand_l"].start], 2)))
+        cache = _BACK
+        if key not in cache:
+            from . import body
+            vv, _f, W, bones, sk, rest = assemble(*self._asm_key[:4], bare=self._asm_key[4])
+            R = to_root(solve_pose(np.asarray(pv, float), sk))
+            pts = body.skin(vv, W, bones, {b: R[b] @ np.linalg.inv(rest[b]) for b in bones})
+            piv = R["pelvis"][:3, 3].copy()
+            m = (np.abs(pts[:, 0]) < 0.2) & (pts[:, 2] > piv[2] + 0.1) & (pts[:, 2] < piv[2] + 0.8) & (pts[:, 1] < piv[1] + 0.02)
+            P = pts[m]
+            best = {}                              # the rearmost point of every 2 cm x 3 cm cell of the back
+            for p in P:
+                c = (int(p[0] // 0.03), int(p[2] // 0.02))
+                if c not in best or p[1] < best[c][1]:
+                    best[c] = p
+            cache[key] = (np.array(list(best.values())) if best else np.zeros((0, 3)), piv)
+        return cache[key]
+
+    def _lean_fix(self, world, pv):
+        """Degrees to tip the upper body of reclined seated pose pv forward (about the hips) so the back rests ON the
+        static solid behind it (a backrest) instead of in it; with nothing within reach behind (a stool, a bench)
+        it comes up to a balanced slight lean."""
+        sc = float(np.linalg.norm(world[:3, 0]))
+        key = (tuple(np.round(world[:3, :].ravel(), 3)), tuple(np.round(np.asarray(pv, float)[:IDX["hand_l"].start], 2)),
+               len(self.scene._nodes))
+        cache = self.__dict__.setdefault("_lean_cache", {})
+        if key in cache:
+            return cache[key]
+        pts, piv = self._back_points(pv)
+        h0 = float(pv[IDX["hips"]][0])
+        free = max(0.0, -3.0 - h0)                # no backrest: hips end at -3 degrees (a perched, balanced lean)
+        if not len(pts):
+            cache[key] = free
+            return free
+        U0 = _up_rot(pv[IDX["hips"]])
+        solids = self.scene.__dict__.get("_support_solids")
+        if solids is None:
+            solids = self.scene._support_solids = [(n, lo, hi) for n, st, lo, hi in self.scene._solids() if st]
+
+        def place(d):                              # world points of the back with the hips tipped d degrees forward
+            U = _up_rot((h0 + d, float(pv[IDX["hips"]][1]), float(pv[IDX["hips"]][2])))
+            q = (pts - piv) @ (U @ U0.T).T + piv
+            return q @ world[:3, :3].T + world[:3, 3]
+        W0 = place(0.0)
+        lo0, hi0 = W0.min(axis=0) - 0.06 * sc, W0.max(axis=0) + 0.06 * sc
+        near = []
+        mine = {id(self)} | {id(c) for c in getattr(self, "children", ())}
+        for n, lo, hi in solids:
+            if lo is None or id(n) in mine or np.any(hi < lo0) or np.any(lo > hi0):
+                continue
+            if self.scene._bvh(n) is not None:
+                near.append((n, np.linalg.inv(n.matrix(0.0))))
+
+        def depth(d):
+            W = place(d)
+            return max((self.scene._depth_inside(n, mi, p) for n, mi in near for p in W), default=0.0)
+
+        def gap(d):                                # distance from the back to the nearest of those solids
+            from mathutils import Vector
+            W = place(d)
+            g = 9.0
+            for n, mi in near:
+                tree = self.scene._bvh(n)
+                k = max(float(np.linalg.norm(mi[:3, 0])), 1e-9)
+                for p in W:
+                    hit = tree.find_nearest(Vector(mi[:3, :3] @ p + mi[:3, 3]), 0.06 * k * sc)
+                    if hit[0] is not None:
+                        g = min(g, hit[3] / k)
+            return g
+        if not near:
+            cache[key] = free                      # nothing behind to lean on
+            return free
+        if depth(0.0) <= 0.002 * sc:               # clear of it: lean further back onto a backrest within reach
+            d = 0.0
+            while d > -16.0 and gap(d) > 0.01 * sc:
+                d -= 1.0
+            if gap(d) > 0.01 * sc:
+                d = 0.0 if gap(0.0) <= 0.04 * sc else free
+            while d < 0 and depth(d) > 0.006 * sc:
+                d += 0.5
+            cache[key] = d
+            return d
+        d, lim = 0.0, max(free, 30.0)
+        while d < lim and depth(d) > 0.006 * sc:   # tip forward until the back is (within 6 mm) on the backrest
+            d += 0.5
+        cache[key] = min(d, lim)
+        return cache[key]
+
+    def _ankles(self, v):
+        """Root-space ankle positions of pose vector v (its own ankle targets included) and their weights."""
+        R = to_root(solve_pose(v, self.sk))
+        return ({s: R["foot_" + s][:3, 3].copy() for s in "lr"},
+                {s: min(max(float(v[IDX["ankle_" + s]][3]), 0.0), 1.0) for s in "lr"})
+
+    def _ankle_target(self, side, a, w=1.0):
+        """Ankle channel values that put the ankle of `side` at root-space point a (x, y) on the floor."""
+        sgn = -1.0 if side == "l" else 1.0
+        return ((sgn * float(a[0]) - self.sk.hip[0]) * w, (float(a[1]) - self.sk.hip[1]) * w, 0.0, w)
+
+    def _feet_down(self, v, over):
+        """Seated poses: a sole whose ankle hangs at most 8 cm above the floor (or would be below it) is put flat ON
+        the floor by foot IK, so a seated figure neither hovers its feet a little nor pushes them through. Feet on a
+        high stool keep dangling. Returns `over` with the ankle targets added (unless the caller set its own)."""
+        over = dict(over)
+        u = np.array(v, dtype=float)
+        u[IDX["ankle_l"]] = 0
+        u[IDX["ankle_r"]] = 0
+        A, _ = self._ankles(u)
+        for s in "lr":
+            if "ankle_" + s not in over and A[s][2] - self.sk.ankle_h < 0.08:
+                over["ankle_" + s] = self._ankle_target(s, A[s])
+        return over
+
+    def _plant(self, t0, t1, va, vb, slide=(0.0, 0.4), release=(0.85, 1.0)):
+        """Keep both soles on the floor while the figure gets up or sits down. The feet start where pose `va` has them
+        (at t0) and end where pose `vb` has them (at t1); each is pinned to the floor in world space - however the
+        root steps or eases meanwhile - and slides from one spot to the other only in the `slide` part of the motion
+        (fractions of t0..t1: tucking the feet under before rising, settling them after sitting). The legs follow by
+        IK, so knees keep bending the anatomical way and no sole sinks, hovers or swings through the seat. Feet that
+        end free (standing up) are handed back to the pose over `release`, before the legs straighten (an IK leg
+        snaps straight at the end of its reach)."""
+        k = self.height / 1.75
+        A, wa = self._ankles(va)
+        B, wb = self._ankles(vb)
+
+        def place(tt):
+            return np.asarray(self.pos.at(tt), dtype=float)[:3], _r3(rz(float(self.rot.at(tt)[2])))
+        p0, r0 = place(t0)
+        p1, r1 = place(t1)
+        WA = {s: p0 + r0 @ (A[s] * k) for s in "lr"}             # parent-space floor points
+        WB = {s: p1 + r1 @ (B[s] * k) for s in "lr"}
+        span = max(t1 - t0, 1e-6)
+
+        def fn(tt, v):
+            u = (tt - t0) / span
+            g = _sm((u - slide[0]) / max(slide[1] - slide[0], 1e-6))
+            p, r = place(tt)
+            for s in "lr":
+                w = wa[s] + (1.0 - wa[s]) * _sm(u / 0.2)
+                w += (wb[s] - w) * _sm((u - release[0]) / (release[1] - release[0]))
+                if w <= 1e-4:
+                    continue
+                F = WA[s] + (WB[s] - WA[s]) * g
+                a = r.T @ (F - p) / k
+                v[IDX["ankle_" + s]] = self._ankle_target(s, a, w)
+        self._plants.append((t0, t1, fn))
+        self._cache.clear()
+        return self
 
     def layer(self, fn, t0=0.0, t1=1e9):
         """Additive pose layer: fn(t, add) where add(joint, values) offsets a joint."""
@@ -1125,7 +1468,7 @@ class Person(Node):
         self.pos.fn(lambda u, s0: path.at(u), t, dur, e)
         if turn:
             def yawf(u, s0):
-                d = path.dir(max(u, 0.02))
+                d = path.dir(max(_ease(e, u) if not callable(e) else e(u), 0.02))
                 want = math.degrees(math.atan2(-d[0], d[1]))
                 dy = (want - s0[2] + 180) % 360 - 180
                 kk = min(1.0, (u * dur) / 0.35)
@@ -1140,14 +1483,79 @@ class Person(Node):
                 path.dir(min(max((tt - t) / dur, 0.0), 1.0)),
                 side_amp * noise1((tt - t) * 1.1, seed) * min(1.0, (tt - t) / 0.6, (t + dur - tt) / 0.6)), t, t + dur)
 
+        def dist(u):
+            return _ease(e, u) if not callable(e) else e(u)
+        L, sk, now, st8 = path.length, self.sk, {}, {}
+        weave = G.get("weave", 0.0)
+
+        def rot2(deg):
+            c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+            return np.array([[c, -s_], [s_, c]])
+
+        def stand(time):
+            """Where the feet are when the figure just stands there at `time` (its pose then, no gait), in its own space."""
+            v_ = np.array(self.posetrack.at(time), dtype=float)
+            v_[IDX["ankle_l"]] = 0
+            v_[IDX["ankle_r"]] = 0
+            A = self._ankles(v_)[0]
+            return {s_: A[s_][:2] * k for s_ in "lr"}, np.asarray(self.pos.at(time), dtype=float)[:2]
+
+        def wrap(a):
+            return (a + 180.0) % 360.0 - 180.0
+
+        def spot_at(side, a):
+            """Parent-space floor point of a spot of the plan, and the way a foot standing on it points (yaw, degrees)."""
+            if not st8:
+                st8["A0"], st8["p0"] = stand(t)
+                st8["A1"], st8["p1"] = stand(t + dur)
+                st8["yaw0"], st8["yaw1"] = float(self.rot.at(t)[2]), float(self.rot.at(t + dur)[2])
+            if isinstance(a, str) and a == "start":
+                # The body turns to face the way in its first third of a second. A standing foot stays where it is
+                # for the first 35 degrees of that (the leg twists); past that it pivots with the body.
+                turned = wrap(float(self.rot.at(min(now["t"], t + min(0.35, dur)))[2]) - st8["yaw0"])
+                yaw = st8["yaw0"] + turned - min(max(turned, -35.0), 35.0)
+                return st8["p0"] + rot2(yaw) @ st8["A0"][side], yaw
+            if isinstance(a, str):
+                return st8["p1"] + rot2(st8["yaw1"]) @ st8["A1"][side], st8["yaw1"]
+            key = (side, round(a, 6))
+            if key not in st8:
+                w_ = a * k
+                uw = min(max(w_ / L, 0.0), 1.0)
+                c, d_ = np.asarray(path.at(uw), dtype=float)[:2], np.asarray(path.dir(uw), dtype=float)[:2]
+                right = np.array([d_[1], -d_[0]])
+                side_off = (-1.0 if side == "l" else 1.0) * (sk.hip[0] + 0.02) * k
+                if weave:                                  # drunk: the feet land where the weaving body will be
+                    lo, hi = 0.0, 1.0
+                    for _ in range(24):
+                        mid = (lo + hi) / 2
+                        lo, hi = (mid, hi) if dist(mid) < uw else (lo, mid)
+                    tw = (lo + hi) / 2 * dur
+                    side_off -= weave * noise1(tw * 1.1, seed) * min(1.0, tw / 0.6, (dur - tw) / 0.6)
+                st8[key] = (c + right * side_off, math.degrees(math.atan2(-d_[0], d_[1])))
+            return st8[key]
+
+        def foot(side, a, b, g, dy):
+            F, yaw = spot_at(side, a)
+            if g > 0:
+                Fb, yb_ = spot_at(side, b)
+                F, yaw = F + (Fb - F) * g, yaw + wrap(yb_ - yaw) * g
+            loc = now["R"].T @ (F - now["p"]) / k
+            twist = min(max(wrap(yaw - now["yaw"]), -40.0), 40.0) * (-1.0 if side == "l" else 1.0)
+            return (-loc[0] if side == "l" else loc[0]) - sk.hip[0], loc[1] + dy - sk.hip[1], twist
+        plan = dict(total=cycles, foot=foot) if turn else None     # (walking sideways or backwards keeps the plain cycle)
+
         def gait(tt, add):
             u = min(max((tt - t) / dur, 0.0), 1.0)
-            uu = _ease(e, u) if not callable(e) else e(u)
+            uu = dist(u)
             env = min(1.0, u / max(ramp, 1e-3), (1 - u) / max(ramp, 1e-3))
             env = env * env * (3 - 2 * env)
-            if env <= 0:
+            if plan is None:
+                if env > 0:
+                    _gait_pose(G, uu * cycles, env, amp, add, tt, seed, self.sk)
                 return
-            _gait_pose(G, uu * cycles, env, amp, add, tt, seed, self.sk)
+            now["t"], now["p"], now["yaw"] = tt, np.asarray(self.pos.at(tt), dtype=float)[:2], float(self.rot.at(tt)[2])
+            now["R"] = rot2(now["yaw"])
+            _gait_pose(G, uu * cycles, env, amp, add, tt, seed, self.sk, plan)
         self.layers.append((t, t + dur, gait))
         self._cache.clear()
         self.t_end = t + dur
@@ -1178,7 +1586,7 @@ class Person(Node):
         """Play a ready-made action, then return to the pose the figure was in. Names (and options):
         jump(height=0.45, dist=0) hop  pick_up(target=None, side="r")  throw(side="r")  punch(side="r")  kick
         wave  clap  cheer  bow  shrug  look_around  check_watch  facepalm  point(target)  stumble  flinch
-        dance  celebrate  climb(height=2.5)  sit_down(seat=0.46)  stand_up  knock  drink  type  wait
+        dance  celebrate  climb(height=2.5)  sit_down(seat=0.46, step=0.35)  stand_up(step=0.3)  knock  drink  type  wait
         Each has a natural default duration; pass dur to stretch it."""
         fn = getattr(self, "_act_" + name, None)
         if fn is None:
@@ -1386,11 +1794,13 @@ class Person(Node):
             add("leg_r", (62 * a, 4, 0)); add("knee_r", 84 * a)
         self.layers.append((t + 0.25, t + d - 0.25, f))
 
-    def _act_sit_down(self, t, dur, seat=0.46, pose="sit"):
-        self.sit(t, dur or 1.1, seat, pose)
+    def _act_sit_down(self, t, dur, seat=0.46, pose="sit", step=0.35):
+        # like sit(step=0.35): the figure stands in front of the seat and backs onto it (from AT the seat it would
+        # start inside the chair and sit in the air in front of it)
+        self.sit(t, dur or 1.1, seat, pose, step=step)
 
-    def _act_stand_up(self, t, dur):
-        self.stand(t, dur or 1.1)
+    def _act_stand_up(self, t, dur, step=0.3):
+        self.stand(t, dur or 1.1, step)
 
     def _act_knock(self, t, dur):
         d = dur or 1.5
@@ -1600,11 +2010,12 @@ class Person(Node):
             node.pos = FnTrack(lambda t: base + inv_rot(t) @ np.array([0, 0, -drop]))
         return self
 
-    def allow(self, *nodes):
+    def allow(self, *nodes, through=False):
         """Tell the clipping check that touching / overlapping these props is intended (a seat belt, a box being
-        carried, the car this person sits in). Returns self."""
-        self.__dict__.setdefault("_allowed", set()).update(id(n) for n in nodes)
-        return self
+        carried, the car this person sits in). A leg, foot or forearm that goes right through one of them and out
+        the other side is still flagged; through=True silences that too (only for things really meant to be passed
+        through). `umbra physics` reports either kind as "declared intended". Returns self."""
+        return Node.allow(self, *nodes, through=through)
 
     def wear(self, mesh, part="head", at=(0, 0, 0), rot=(0, 0, 0), color=None, mat="flat", **kw):
         """Attach an accessory mesh to a body part (keeps its own colour): hats, headphones, badge, bag..."""
@@ -1618,6 +2029,9 @@ class Person(Node):
         if c is not None:
             return c
         v = np.array(self.posetrack.at(t), dtype=float)
+        for t0, t1, fn in self._plants:
+            if t0 <= t <= t1:
+                fn(t, v)
         if self.layers or self.idle:
             def add(joint, vals):
                 sl = IDX[joint]
@@ -1641,6 +2055,25 @@ class Person(Node):
         while p is not None:
             world = p.local(t) @ world
             p = p.parent
+        if self._grounded and any(t0 <= t <= t1 for t0, t1 in self._grounded):
+            for side in "lr":                      # seated feet stand on what is under them (a table's foot plate)
+                sl = IDX["ankle_" + side]
+                w = float(v[sl.start + 3])
+                if w > 1e-3:
+                    h = self._support(world, side, v[sl.start:sl.start + 3] / w)
+                    if h > 0:
+                        v[sl.start + 2] += h * w
+        for t0, t1, pv in self._lean:              # reclined on a seat: the back rests on the backrest, not in it
+            if t0 <= t <= t1:
+                h0, h = float(pv[IDX["hips"]][0]), float(v[IDX["hips"]][0])
+                w = min(max(h / h0, 0.0), 1.0) if h0 < 0 else 0.0     # how far into the reclined pose we are
+                if w > 1e-3:
+                    d = self._lean_fix(world, pv) * w
+                    v[IDX["hips"].start] += d
+                    v[IDX["head"].start] -= d              # the gaze stays level
+                    for s_ in "lr":                # the thighs stay where they are on the seat
+                        v[IDX["leg_" + s_].start] -= d
+                break
         busy = self.__dict__.setdefault("_busy", set())
         if key in busy:                    # two people looking at / reaching for each other: break the cycle
             return solve_pose(v, self.sk, world)

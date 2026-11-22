@@ -46,9 +46,9 @@ class Warehouse(Scene):
         for i in range(9):
             sh.box((3.8, 0.07, 0.15), at=(0, 0, 2.02 + i * 0.165))
         sh.box((3.8, 0.12, 0.1), at=(0, 0, 1.92))
-        for x in (-1.98, 1.98):
+        for x in (-1.97, 1.97):                                    # (1 cm into the opening, not flush with its jambs)
             sh.box((0.16, 0.34, 3.5), at=(x, -0.05, 0), bottom=True)
-        sh.box((4.12, 0.34, 0.16), at=(0, -0.05, 3.48))
+        sh.box((4.12, 0.34, 0.16), at=(0, -0.05, 3.49))            # (1 cm above the lintel's underside, not in its plane)
         s.add(sh, at=(4.6, 8.0, 0), color="#c9c9c9")
         for x in (2.5, 6.7):
             s.cyl(0.09, 1.0, at=(x, 7.3, 0))

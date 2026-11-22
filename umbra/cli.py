@@ -113,12 +113,15 @@ def _stem(scene):
 def _outdir(a):
     d = os.path.abspath(a.out_dir or "out")
     os.makedirs(d, exist_ok=True)
+    if getattr(a, "out", None):                        # -o into a folder that is not there yet
+        os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
     return d
 
 
 def _suffix(a):
     """Output files are named after the scene; anything but the default quality says which it is."""
-    return "" if a.quality == Q.DEFAULT else "_" + a.quality
+    own = Q.QUALITY[a.quality].get("engine")
+    return ("" if a.quality == Q.DEFAULT else "_" + a.quality) + ("" if a.engine in (None, own) else "_" + a.engine)
 
 
 def cmd_render_live(a):
@@ -260,7 +263,7 @@ def cmd_sheet(a):
     out = os.path.abspath(a.out or os.path.join(d, f"{_stem(scene)}_sheet.jpg"))
     t0 = time.time()
     rc, lines, err = run_blender({"mode": "sheet", "scene": scene, "cls": a.cls, "times": a.t, "n": a.n, "range": a.range,
-                                  "out": out, "cols": a.cols, "scale": a.scale, "engine": a.engine,
+                                  "out": out, "cols": a.cols, "scale": a.scale, "engine": a.engine, "quality": a.quality,
                                   "tmp": os.path.join(d, ".frames", _stem(scene) + "_sheet")})
     if rc != 0:
         _fail(err)
@@ -645,7 +648,13 @@ def _print_flicker(path, fps=30.0):
 
 
 def cmd_check(a):
-    _print_flicker(os.path.abspath(a.video))
+    path = os.path.abspath(a.video)
+    if not os.path.isfile(path):
+        sys.exit(f"umbra: no such file: {path}")
+    if flicker_report(path) is None:
+        sys.exit(f"umbra: could not measure {path}: not a video ffmpeg can read, or shorter than 20 frames"
+                 + ("" if _ffmpeg() else " (ffmpeg was not found)"))
+    _print_flicker(path)
 
 
 def encode(fdir, out, fps, meta, a):
@@ -823,6 +832,9 @@ def main(argv=None):
                 over[k.strip()] = json.loads(v)
             except ValueError:
                 over[k.strip()] = v
+        unknown = sorted(k for k in over if k not in Q.KEYS)
+        if unknown:
+            sys.exit(f"umbra: --set does not know {', '.join(unknown)}. Settings: {', '.join(sorted(Q.KEYS))}")
         os.environ["UMBRA_Q"] = json.dumps(over)          # the Blender jobs inherit it (quality.quality_settings)
     if hasattr(a, "quality"):
         _QUALITY = a.quality

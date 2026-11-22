@@ -66,8 +66,8 @@ class KitMixin:
         if round:
             r = (size if isinstance(size, (int, float)) else size[0]) / 2
             m.cyl(r, 0.04, at=(0, 0, h - 0.04), seg=40)
-            if cloth:                              # a short overhang: legs go under it, not through it
-                drop = 0.1 if cloth is True else float(cloth)
+            if cloth:                              # a short overhang: legs go under it, not through it (a seated
+                drop = 0.05 if cloth is True else float(cloth)     # thigh rises to ~0.68 m: a 10 cm skirt cut through it)
                 m.cyl(r + 0.004, drop, at=(0, 0, h - 0.04 - drop), r2=r + 0.004, seg=40, cap=False)
             m.cyl(0.05, h - 0.04).cyl(r * 0.5, 0.03, seg=28)
         else:
@@ -244,12 +244,14 @@ class KitMixin:
         g.bulb, g.light = bulb, lt
         return g
 
-    def door(self, at=(0, 0), w=0.9, h=2.05, rot=0, frame=True, **kw):
-        """Hinged door (hinge on its -X edge). .open(t, dur, angle) swings it."""
+    def door(self, at=(0, 0), w=0.9, h=2.05, rot=0, frame=True, depth=0.19, **kw):
+        """Hinged door (hinge on its -X edge). .open(t, dur, angle) swings it.
+        depth = how deep the frame is: 2.5 cm proud of a default 14 cm wall on each side (a frame exactly as deep as its
+        wall would lie in the wall's own planes and flicker against it); give a thicker wall a deeper frame."""
         g = self.group("door", at=v3(at), rot=rot)
         if frame:
-            m = Mesh().box((0.07, 0.14, h + 0.07), at=(-w / 2 - 0.035, 0, 0), bottom=True).box((0.07, 0.14, h + 0.07), at=(w / 2 + 0.035, 0, 0), bottom=True)
-            m.box((w + 0.14, 0.14, 0.07), at=(0, 0, h + 0.035))
+            m = Mesh().box((0.07, depth, h + 0.07), at=(-w / 2 - 0.035, 0, 0), bottom=True).box((0.07, depth, h + 0.07), at=(w / 2 + 0.035, 0, 0), bottom=True)
+            m.box((w + 0.14, depth, 0.075), at=(0, 0, h + 0.0325))          # (its underside 5 mm below a lintel at h)
             self.add(m, parent=g, name="door_frame", **kw)
         leaf = self.add(Mesh().box((w, 0.045, h), at=(w / 2, 0, 0), bottom=True).sphere(0.03, at=(w - 0.09, -0.05, 1.0), seg=8),
                         at=(-w / 2, 0, 0), parent=g, name="door_leaf", **kw)
@@ -720,10 +722,29 @@ class KitMixin:
 
     def sky(self, horizon="#3a2c3c", top=None, glow=None, height=0.42, radius=9000.0):
         """Gradient sky dome: `horizon` colour at eye level blending up to `top` (default = the look's bg) by
-        `height` (0-1 of the way to the zenith). glow = a second, brighter band hugging the horizon (sunset)."""
+        `height` (0-1 of the way to the zenith). glow = a second, brighter band hugging the horizon (sunset):
+        a colour, or a number = the horizon colour that many times brighter (glow=2.5 -> a hot horizon line)."""
         import bpy
+        from numbers import Real
         from .colors import lin
         from .materials import _new, _mixcol, _math
+        glow_lin = None
+        if glow is not None and glow is not False:
+            if isinstance(glow, Real) and not isinstance(glow, bool):
+                if not np.isfinite(glow) or glow < 0:
+                    raise ValueError(f"sky(glow={glow!r}): a brightness multiplier must be a number >= 0")
+                hl = lin(horizon)
+                glow_lin = (hl[0] * glow, hl[1] * glow, hl[2] * glow, hl[3])
+            else:
+                ok = isinstance(glow, str) or (isinstance(glow, (tuple, list, np.ndarray)) and len(glow) in (3, 4)
+                                               and all(isinstance(v, Real) for v in glow))
+                if not ok:
+                    raise ValueError(f"sky(glow={glow!r}): pass a colour ('#ffb070', (r, g, b)) or a number "
+                                     f"(the horizon colour that many times brighter)")
+                try:
+                    glow_lin = lin(glow)
+                except ValueError as e:
+                    raise ValueError(f"sky(glow={glow!r}): {e}") from None
         m, nt = _new("umbra_skygrad")
         geo = nt.nodes.new("ShaderNodeNewGeometry")
         sep = nt.nodes.new("ShaderNodeSeparateXYZ")
@@ -733,10 +754,10 @@ class KitMixin:
         mr = nt.nodes.new("ShaderNodeMapRange"); mr.interpolation_type = "SMOOTHERSTEP"
         nt.links.new(up, mr.inputs[0]); mr.inputs[1].default_value, mr.inputs[2].default_value = -0.04, height
         col = _mixcol(nt, mr.outputs[0], lin(horizon), lin(top or self.look.bg))
-        if glow:
+        if glow_lin is not None:
             mr2 = nt.nodes.new("ShaderNodeMapRange"); mr2.interpolation_type = "SMOOTHERSTEP"
             nt.links.new(up, mr2.inputs[0]); mr2.inputs[1].default_value, mr2.inputs[2].default_value = -0.03, height * 0.3
-            col = _mixcol(nt, mr2.outputs[0], lin(glow), col)
+            col = _mixcol(nt, mr2.outputs[0], glow_lin, col)
         em = nt.nodes.new("ShaderNodeEmission"); nt.links.new(col, em.inputs["Color"])
         out = nt.nodes.new("ShaderNodeOutputMaterial"); nt.links.new(em.outputs[0], out.inputs[0])
         me = Mesh().sphere(float(radius), seg=48).build("sky")

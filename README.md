@@ -143,7 +143,7 @@ rings, zones and light beams. Particles are analytic, so any frame can be render
 | problem | what umbra does |
 |---|---|
 | inverted normals, degenerate faces | every mesh is cleaned and re-wound outward on build |
-| z-fighting | floor sits 4 mm below z=0; coplanar surfaces are stacked in creation order; kit decals stand proud |
+| z-fighting | floor sits 4 mm below z=0; coplanar flat things are stacked in creation order; kit decals and door frames stand proud; `lint` flags any two different-looking surfaces left in one plane (walls, slopes, equal tops, parts of one mesh, things that come to rest level with another), with the spot circled on sheets |
 | depth shimmer on far detail | camera clip planes are fitted to the scene every frame (smoothed) |
 | smears across teleports and cuts | instant jumps and forgotten cuts are keyed as hard steps |
 | flicker | light and glow shimmer is band-limited below 4 Hz, low-passed again at bake time, and every render ends with a measured flicker check |

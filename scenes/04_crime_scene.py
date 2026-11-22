@@ -47,7 +47,7 @@ class CrimeScene(Scene):
         s.add(gate, at=(GX, WY - 0.02, 0), color="#3c3c3c", name="gate")
 
         # the wall nearest the camera: a sectioned stub for the cut-away shots, full height for the low angle
-        s.wall((-13, -1.75), (13, -1.75), h=0.4, th=TH, color="#2b2b2b")
+        stub = s.wall((-13, -1.75), (13, -1.75), h=0.4, th=TH, color="#2b2b2b")
         near = s.wall((-13, -1.75), (13, -1.75), h=WH, th=TH)
         ntrim = Mesh()
         nface = -1.75 + TH / 2
@@ -58,6 +58,7 @@ class CrimeScene(Scene):
         ntrim = s.add(ntrim, name="near_trim")
         for n in (near, ntrim):
             n.hide(0).show(CUT1).hide(CUT2)
+        stub.hide(CUT1).show(CUT2)                 # the full wall stands in the same place while it is shown
 
         post = Mesh()                              # gas lamp (the kit street lamp is a modern cobra-head)
         post.cyl(0.1, 0.5, r2=0.07, seg=12).cyl(0.045, 2.75, seg=10).box((0.6, 0.035, 0.035), at=(0, 0, 2.5))

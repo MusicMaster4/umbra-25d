@@ -339,9 +339,10 @@ def measure(s, B, hover=True):
     bodies = _bodies(s, B, E, ground)
     rows = {}
 
-    def put(kind, a, b, value, limit, f, where, declared=False, note=""):
+    def put(kind, a, b, value, limit, f, where, declared=False, note="", if_bad=False):
+        """if_bad: the note describes a failure, so it is dropped when the row ends up within the limit."""
         r = rows.setdefault((kind, a, b), dict(kind=kind, a=a, b=b, value=0.0, limit=limit, t=ts[f], where=None, bad=[], declared=declared,
-                                               note=note))
+                                               note=note, if_bad=if_bad))
         if value > r["value"] or r["where"] is None:
             r["value"], r["t"], r["where"] = float(value), float(ts[f]), [round(float(x), 3) for x in where]
         if value > limit:
@@ -433,7 +434,8 @@ def measure(s, B, hover=True):
             for f in range(F):
                 if np.isnan(gaps[f]) or ts[f] < t0 or (t1 is not None and ts[f] > t1):
                     continue
-                put("floating", a.name, "anything", min(gaps[f], 9.99), tol, f, where[f], note="rests_on() declared: touches nothing")
+                put("floating", a.name, "anything", min(gaps[f], 9.99), tol, f, where[f], note="rests_on() declared: touches nothing",
+                    if_bad=True)
         if not a.rests and hover:                                        # undeclared: a constant small hover is a mistake
             dt = (ts[1] - ts[0]) if F > 1 else 1.0
             need = max(2, int(round(1.0 / max(dt, 1e-6))))
@@ -449,11 +451,13 @@ def measure(s, B, hover=True):
                             note="hovers a constant distance from the nearest thing, touching nothing")
                 run = []
     # ---- hands
-    people = [n for n in s._nodes if type(n).__name__ == "Person" and n.obj is not None]
-    for pn in people:
+    people = [n for n in s._nodes if type(n).__name__ == "Person"]       # same numbering as _bodies and lint
+    for pi, pn in enumerate(people):
+        if pn.obj is None:
+            continue
         palm = (0.0, 0.0, -float(pn.sk.L_HAND) * 0.5)
         tip = (0.0, 0.0, -float(pn.sk.L_HAND))
-        who = pn.name + (f" (line {pn.src_line})" if pn.src_line else "")
+        who = (pn.name if pn.name != "person" else f"person #{pi + 1}") + (f" (line {pn.src_line})" if pn.src_line else "")
         for b in bodies:                                              # what they hold
             if b.person is not pn or b.held not in ("hand_l", "hand_r"):
                 continue
@@ -475,18 +479,15 @@ def measure(s, B, hover=True):
                     hand = pn.part["hand_" + side]
                     gap = min(float(np.linalg.norm(hand.world(t, q) - tgt)) for q in ((0, 0, 0), palm, tip))
                     put("hand", who + " " + side.upper() + " hand", "its reach target", gap, LIMITS["hand"], f, tgt,
-                        note="reach(): the hand does not get there")
+                        note="reach(): the hand does not get there", if_bad=True)
     out = []
     for r in rows.values():
         bad = r.pop("bad")
         r["bad_from"], r["bad_to"], r["bad_samples"] = (bad[0], bad[-1], len(bad)) if bad else (None, None, 0)
         over = r["bad_samples"] >= (2 if F > 2 else 1)
         r["status"] = "ok" if not over else ("declared" if r["declared"] else "FAIL")
-        if (r["status"] == "FAIL" and r["kind"] == "under ground" and r["value"] <= 0.04 and r["bad_to"] - r["bad_from"] <= 0.35
-                and any(x.kind == "person" and x.name == r["a"] for x in bodies)):
-            # umbra's own gait: on the first step of a walk the toe dips up to ~3 cm for a few frames. Not something a
-            # scene can fix, so it is listed under its own name instead of failing the scene.
-            r["status"], r["note"] = "engine", "first step of a walk: the toe dips for a few frames (umbra gait, known)"
+        if r.pop("if_bad") and r["status"] == "ok":
+            r["note"] = ""
         out.append(r)
     return out, dict(bodies=len(bodies), subjects=len(subjects), samples=F)
 
@@ -509,6 +510,7 @@ def merge(a, b):
         o["bad_samples"] += r["bad_samples"]
         if rank[r["status"]] > rank[o["status"]]:
             o["status"] = r["status"]
+            o["note"] = r["note"] or o["note"]
     order = {"FAIL": 0, "declared": 1, "engine": 2, "ok": 3}
     return sorted(rows.values(), key=lambda r: (order[r["status"]], -r["value"] / max(r["limit"], 1e-9)))
 

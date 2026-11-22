@@ -74,11 +74,27 @@ def load(name, lod=False):
         fm = W[:, bones.index("foot_r")] > 0.5                       # how far the foot reaches in front of / behind the ankle
         sk.toe_y = float(verts[fm, 1].max() - J["ankle_r"][1]) if fm.any() else 0.19
         sk.heel_y = float(verts[fm, 1].min() - J["ankle_r"][1]) if fm.any() else -0.07
+        sk.sole = sole(verts - J["ankle_r"], W, bones, sk)          # (assemble() replaces it with the dressed body's own)
         top, a, b_, oy = skull(verts, W[:, bones.index("head")])
         sk.skull = np.array([0.0, oy - J["neck"][1], top - 0.10 - J["neck"][2]])      # neck base -> centre of the cranium
         W, bones = _fingers(verts, W, bones, sk)
         _BODIES[name] = dict(verts=verts, faces=faces, W=W, bones=bones, sk=sk, J=J)
     return _BODIES[name]
+
+
+def sole(fv, W, bones, sk):
+    """Outline of the right sole: extreme points round the flat of it, then round the toe tip and the heel where they
+    curve up - in the foot's own frame (fv = vertices relative to the ankle, foot at rest). What has to stay on or
+    above the floor however the foot is turned; the left sole is its mirror image."""
+    fs = W[:, bones.index("foot_r")] > 0.3                           # (the heel is partly the shin's)
+    if not fs.any():
+        return np.array([(0.0, sk.toe_y, -sk.ankle_h), (0.0, sk.heel_y, -sk.ankle_h)])
+    fv = fv[fs]
+    pts = []
+    for band, step in ((0.004, 30), (0.03, 45)):
+        bv = fv[fv[:, 2] < fv[:, 2].min() + band]
+        pts += [bv[int(np.argmax(bv[:, 0] * math.cos(a) + bv[:, 1] * math.sin(a)))] for a in np.radians(np.arange(0, 360, step))]
+    return np.unique(np.round(np.array(pts), 5), axis=0)
 
 
 FINGER_BONES = ["fing_l", "tip_l", "fing_r", "tip_r"]

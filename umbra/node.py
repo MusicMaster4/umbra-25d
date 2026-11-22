@@ -206,15 +206,29 @@ class Node:
 
         def at(tt):
             return np.array([p0[0] + v0[0] * tt, p0[1] + v0[1] * tt, p0[2] + v0[2] * tt - 0.5 * g * tt * tt])
+        def gap(tt):                             # height above the floor at time tt (negative = below)
+            q = at(tt)
+            return q[2] - (floor(q[0], q[1]) if callable(floor) else floor)
         T, step = 0.0, 1 / 120
+        hit = False
         while T < 60:
-            q = at(T + step)
-            fz = floor(q[0], q[1]) if callable(floor) else floor
-            if q[2] <= fz:
+            if gap(T + step) <= 0:
+                hit = True
                 break
             T += step
+        if hit:                                  # refine the crossing inside the last step, then sit ON the floor
+            lo, hi = T, T + step
+            for _ in range(40):
+                mid = 0.5 * (lo + hi)
+                if gap(mid) > 0:
+                    lo = mid
+                else:
+                    hi = mid
+            T = hi
         T = max(T, 1e-3)
         land = at(T)
+        if hit:
+            land[2] = floor(land[0], land[1]) if callable(floor) else floor
         self.pos.fn(lambda u, start: at(u * T), t, T, "linear")
         self.pos.set(land, t + T)
         if np.any(sp):

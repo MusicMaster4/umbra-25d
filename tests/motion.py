@@ -81,7 +81,10 @@ class MotionAudit(Scene):
             problems = []
             if snap > lim:
                 problems.append(f"rotation pop {snap:.1f} deg/frame^2 at {where}")
-            if lsnap > (0.065 if name.split(":")[-1] in ("jump", "hop", "celebrate") or name == "collapse" else 0.02):
+            # (a run or sprint that stops within one step brakes at 20 m/s2 and brings the hips up from the running
+            #  crouch over the last planted foot: 2.5 cm/frame^2 measured for an 8 m sprint, most of it the braking itself)
+            if lsnap > (0.065 if name.split(":")[-1] in ("jump", "hop", "celebrate") or name == "collapse" else
+                        0.03 if name.split(":")[-1] in ("run", "sprint") else 0.02):
                 problems.append(f"root pop {lsnap * 100:.1f} cm/frame^2")
             if name.startswith("act:") or name in ("sit_down", "stand_up", "pose blends"):
                 if first > 0.45 * peak + 0.5:

@@ -16,7 +16,7 @@
 - `rock(r=0.5, at=None, seed=0, jitter=0.25, **kw)`
 - `model(path, at=None, rot=None, scale=None, color=None, mat=None, name=None, fit=None)`  
   Import a .glb/.gltf/.obj/.fbx/.stl and restyle it with an umbra material (fit = target height in m).
-- `person(at=(0, 0), face=None, color=None, pose='stand', height=1.75, build='man', hair='short', hat=None, outfit=None, mat='flat', light=None, idle=1.0, heading=0.0, name='person', parent=None)`  
+- `person(at=(0, 0), face=None, color=None, pose='stand', height=None, build='man', hair='short', hat=None, outfit=None, mat='flat', light=None, idle=1.0, heading=0.0, name='person', parent=None)`  
   Posable silhouette figure. See umbra/people.py (POSES) and AGENTS.md. build: man woman slim heavy child | hair: short long bob bun pony curly afro spiky mohawk bald hat: tophat fedora cap helmet beanie hood crown chef | outfit: dress skirt gown robe coat backpack light: colour-spill power in watts (None = look default, 0 = off).
 - `figure(at=(0, 0), pose='stand', color=None, height=1.75, heading=0.0, mat='flat', name='figure', **style)`  
   Frozen one-mesh figure (statue, background extra). style: build, hair, hat, outfit + joint overrides.
@@ -37,6 +37,8 @@
 - `frames_for(times)`
 - `warn(msg)`  
   Preflight note shown by every CLI command.
+- `rebake(frames)`  
+  Bake another set of frames on a scene that is already built and finalised (Capture bakes only).
 
 ## Scene - kit
 
@@ -62,8 +64,8 @@
   Candle with a gently breathing flame and warm light. Returns the group; .flame, .light. shadow=True makes its light cast shadows (costs render time; use it on the hero candle only).
 - `lamp(at=(0, 0), kind='pendant', h=2.4, color='#ffd9a0', power=None, on=True, rot=0, shadow=True, **kw)`  
   pendant (hangs from h) | floor | desk | street (modern, arm toward +Y) | gas (Victorian post lamp). power in watts (default per kind: 260 / 260 / 60 / 1500 / 420). Returns a group with .light and .bulb; rot turns the whole lamp. shadow=False for background lamps (saves render time).
-- `door(at=(0, 0), w=0.9, h=2.05, rot=0, frame=True, **kw)`  
-  Hinged door (hinge on its -X edge). .open(t, dur, angle) swings it.
+- `door(at=(0, 0), w=0.9, h=2.05, rot=0, frame=True, depth=0.19, **kw)`  
+  Hinged door (hinge on its -X edge). .open(t, dur, angle) swings it. depth = how deep the frame is: 2.5 cm proud of a default 14 cm wall on each side (a frame exactly as deep as its wall would lie in the wall's own planes and flicker against it); give a thicker wall a deeper frame.
 - `room(size=(6, 5), h=2.7, at=(0, 0), walls='nw', th=0.14, doors=(), windows=(), floor=None, rot=0, **kw)`  
   Cut-away room centred on `at`. walls: any of n e s w (north = +Y) -- leave out the sides facing the camera. doors / windows: [(side, offset_from_wall_centre, width)], e.g. doors=[("n", -1.2, 0.9)]. floor: colour for a floor slab (None = use the scene ground). Returns Node (.w, .d, .h).
 - `wall(a, b, h=2.7, th=0.14, openings=(), **kw)`  
@@ -104,7 +106,7 @@
 - `water(size=400.0, z=0.0, color='#16222c', speed=0.35, at=(0, 0), waves=0.0, wave_size=14.0, **kw)`  
   Glossy rippling water. waves = swell height in metres (0 = calm mirror; 0.6 choppy; 1.5+ storm) - real moving geometry within ~120 m of `at`; wave_size = wavelength. Float things on it with node.bob(...) / .wobble(...).
 - `sky(horizon='#3a2c3c', top=None, glow=None, height=0.42, radius=9000.0)`  
-  Gradient sky dome: `horizon` colour at eye level blending up to `top` (default = the look's bg) by `height` (0-1 of the way to the zenith). glow = a second, brighter band hugging the horizon (sunset).
+  Gradient sky dome: `horizon` colour at eye level blending up to `top` (default = the look's bg) by `height` (0-1 of the way to the zenith). glow = a second, brighter band hugging the horizon (sunset): a colour, or a number = the horizon colour that many times brighter (glow=2.5 -> a hot horizon line).
 - `sky_disc(at=(0, 200, 60), r=14.0, color='#ffd9a0', glow=1.6, **kw)`  
   Sun / moon: a glowing disc that always faces the first camera position.
 - `stars(n=260, r=600.0, seed=2, size=0.6, color='#dfe8ff', up_only=None)`  
@@ -183,7 +185,7 @@
 - `flash(t, color='white', dur=0.22, strength=0.5)`  
   One-frame punch of light that decays (impacts, lightning, gunshots).
 - `letterbox(amount=0.105, t=0.0, dur=0.0, color='black')`  
-  Cinema bars (fraction of the frame height each). dur > 0 slides them in.
+  Cinema bars (fraction of the frame height each). dur > 0 slides them in. They cover the picture and the leader lines / dots, never text: captions, stamps, counters, clocks and labels stay inside the area they leave open (moving with them while they slide in).
 
 ## Node (everything you add)
 
@@ -206,8 +208,10 @@
 - `scale(to, t=0.0, dur=0.6, ease='inout')`
 - `follow(points, t=0.0, dur=3.0, ease='inout', orient=True, bank=0.0, smooth=True, pitch=True, forward='y')`  
   Travel along points [(x, y[, z]), ...]; orient=True turns the node along the path (forward="y" for things that face +Y, forward="z" for things that stand upright like a rocket), bank>0 rolls into turns. `ease` may also be a function u -> u for a custom speed profile. Sets .path (use .path.at(u)).
-- `allow(*nodes)`  
-  Tell the clipping check that overlapping these nodes is intended (a rocket in its launch ring, a drawer in a desk). For "nothing collides with this at all" set node.solid = False instead.
+- `allow(*nodes, through=False)`  
+  Tell the clipping check that touching / overlapping these nodes is intended: sitting in a boat, standing in a doorway, a rocket in its launch ring, a drawer in a desk. For a person this does NOT cover a leg, foot or forearm that goes right through the thing and out the other side (a foot through the hull): that is still flagged. through=True silences that as well - only for things that really are meant to pass through. For "nothing collides with this at all" set node.solid = False instead.
+- `rests_on(surface=None, t=0.0, out=None, tol=0.02)`  
+  Declare that this thing lies or stands on `surface` (a Node: a truck bed, a jetty, a terrain mesh; None = the ground) from t until out (None = the end). lint then flags it when its lowest point floats more than `tol` metres above the surface, or sinks more than that into it. Works on a group too (an imported model, a rig).
 - `drive(pos=None, rot=None, scale=None)`  
   Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)). Use it for anything the presets don't cover (orbits, physics you computed, synced mechanisms).
 - `shake(amp=0.05, t=0.0, dur=0.6, freq=18.0, decay=True)`  
@@ -275,7 +279,7 @@
 - `pace(style='walk', t=0.0, dur=4.0)`  
   Walk / run on the spot (treadmill, or when something else moves the figure: escalator, parented vehicle, a .follow() path). Same styles as walk().
 - `act(name, t=0.0, dur=None, **kw)`  
-  Play a ready-made action, then return to the pose the figure was in. Names (and options): jump(height=0.45, dist=0) hop pick_up(target=None, side="r") throw(side="r") punch(side="r") kick wave clap cheer bow shrug look_around check_watch facepalm point(target) stumble flinch dance celebrate climb(height=2.5) sit_down(seat=0.46) stand_up knock drink type wait Each has a natural default duration; pass dur to stretch it.
+  Play a ready-made action, then return to the pose the figure was in. Names (and options): jump(height=0.45, dist=0) hop pick_up(target=None, side="r") throw(side="r") punch(side="r") kick wave clap cheer bow shrug look_around check_watch facepalm point(target) stumble flinch dance celebrate climb(height=2.5) sit_down(seat=0.46, step=0.35) stand_up(step=0.3) knock drink type wait Each has a natural default duration; pass dur to stretch it.
 - `turn(toward, t=0.0, dur=0.5)`  
   Face a world point (x, y), a Node, or a heading in degrees.
 - `reach(side, target, t=0.0, dur=0.5, hold=1000000000.0, blend_out=0.4)`  
@@ -293,8 +297,8 @@
   Knees give way, then the body drops to the floor.
 - `hold(node, side='r', at=(0, 0.03, -0.09), rot=(0, 0, 0), upright=False, drop=0.0)`  
   Attach a prop Node to a hand so it follows it. `at` = where on the hand (palm centre by default). upright=True keeps the prop level whatever the arm does (glasses, cups, trays, lanterns, bottles); drop = how far below the grip the prop's own origin hangs (a glass held by its bowl: ~0.1).
-- `allow(*nodes)`  
-  Tell the clipping check that touching / overlapping these props is intended (a seat belt, a box being carried, the car this person sits in). Returns self.
+- `allow(*nodes, through=False)`  
+  Tell the clipping check that touching / overlapping these props is intended (a seat belt, a box being carried, the car this person sits in). A leg, foot or forearm that goes right through one of them and out the other side is still flagged; through=True silences that too (only for things really meant to be passed through). `umbra physics` reports either kind as "declared intended". Returns self.
 - `wear(mesh, part='head', at=(0, 0, 0), rot=(0, 0, 0), color=None, mat='flat', **kw)`  
   Attach an accessory mesh to a body part (keeps its own colour): hats, headphones, badge, bag...
 - `solve(t)`
@@ -319,7 +323,7 @@
 - `follow(target, offset=(0, -6, 3), t=0.0, dur=1000000.0, blend=0.0, local=False)`  
   Chase cam: camera position = target + offset, from t for dur seconds. It only moves the camera - pair it with look=target / track(target). offset is in world axes; local=True measures it in the target Node's own axes (x right, y forward, z up) so the camera swings round with a turning vehicle. blend = seconds to glide from the current position into the chase position (0 = snap; use right after a cut).
 - `frame(targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease='inout')`  
-  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur.
+  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur. A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point. The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account.
 - `shake(amp=0.08, t=0.0, dur=0.7, freq=16.0, decay=True)`  
   Impact shake. amp in metres at the look point.
 - `handheld(amount=1.0, t=0.0, dur=1000000.0)`  
@@ -357,7 +361,7 @@
   Height-field grid. height(x, y) -> z. Faceted by default (low-poly look).
 - `array(part, count, step=(1, 0, 0), at=(0, 0, 0))`  
   Repeat another Mesh `count` times, offset by `step` each time.
-- `build(name='mesh', ink=False, ink_angle=28.0, ink_color='#f2f2f2', uv=None, recalc=False)`  
+- `build(name='mesh', ink=False, ink_angle=28.0, ink_color='#f2f2f2', uv=None, recalc=False, outward=True)`  
   -> bpy mesh. ink=True adds outline geometry (material slots: 0 fill, 1 ink, 2 ink hull).
 
 ## Poses

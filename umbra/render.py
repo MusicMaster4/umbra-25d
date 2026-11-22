@@ -230,6 +230,8 @@ def _live_plan(cls, a):
     f0, f1 = 1, n
     if a.get("range"):
         f0, f1 = int(round(a["range"][0] * fps)) + 1, min(n, int(round(a["range"][1] * fps)))
+    if f0 > f1:
+        raise RuntimeError(f"--range {a['range'][0]:g} {a['range'][1]:g} has no frames in it: {cls.__name__} is {float(cls.duration):g} s long")
     size = int(a.get("chunk", 40))
     return f0, f1, [(c, min(c + size - 1, f1)) for c in range(f0, f1 + 1, size)]
 
@@ -316,9 +318,21 @@ def _live_render(cls, a):
                 raise RuntimeError("a bake worker failed")
             time.sleep(0.004)
         t_wait += time.time() - t
-        with open(p, "rb") as fh:
-            T = pickle.load(fh)
-        os.remove(p)
+        for attempt in range(200):                         # Windows: the worker's rename, a virus scanner or the indexer
+            try:                                           # can hold the file for a moment after it appears
+                with open(p, "rb") as fh:
+                    T = pickle.load(fh)
+                break
+            except (PermissionError, EOFError):
+                if attempt == 199:
+                    raise
+                time.sleep(0.01)
+        for attempt in range(200):
+            try:
+                os.remove(p)
+                break
+            except PermissionError:
+                time.sleep(0.01)
         for f in range(c0, c1 + 1):
             if (f - 1) % div:
                 continue
@@ -529,6 +543,9 @@ def run(a):
         f0, f1 = 1, n
         if a.get("range"):
             f0, f1 = int(round(a["range"][0] * fps)) + 1, min(n, int(round(a["range"][1] * fps)))
+            if f0 > f1:
+                raise RuntimeError(f"--range {a['range'][0]:g} {a['range'][1]:g} has no frames in it: {cls.__name__} is "
+                                   f"{float(cls.duration):g} s long")
         only = sorted(a.get("only") or [])            # re-render just these frames (a write that went wrong)
         if only:
             cks, job = [(only[0], only[-1])], 0

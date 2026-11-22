@@ -271,7 +271,10 @@ class Static:
             if see:
                 item = dict(id=idx, obj=o, glow=glowf,
                             casts=casts, skinned=skinned, main=v[~hull], hull=v[hull],
-                            particle=particles.get(o.as_pointer(), False) and not skinned and not hull.any())
+                            particle=particles.get(o.as_pointer(), False) and not skinned and not hull.any(),
+                            # a body of its own (flames, sparks, debris: an unblended material that only fades), as
+                            # against a veil (smoke, dust, spray: an alpha-blended material)
+                            solid=not any(b for _, b in slots) and not any(k in (4, 11) for k, _ in slots))
                 self.blend.append(item)
             elif skinned:
                 skin["cast" if casts else "plain"].append(v)
@@ -304,6 +307,7 @@ class Static:
         self.p_ids = np.array([it["id"] for it in parts], dtype=np.int64)
         self.p_start = np.array([it["range"][0] for it in parts], dtype=np.int64)
         self.p_count = np.array([it["range"][1] for it in parts], dtype=np.int64)
+        self.p_solid = np.array([it["solid"] for it in parts], dtype=bool)
         self.solid_blend = [it for it in self.blend if not it["particle"]]
 
     # -- the 2D overlay: static shapes and text in one array (painter's order), text that changes on its own
@@ -580,14 +584,14 @@ def tables(s, B, st):
     lens = E.full(E.chan(cd, "lens", 1, [cd.lens]))[:, 0]
     near = E.full(E.chan(cd, "clip_start", 1, [cd.clip_start]))[:, 0]
     far = float(cd.clip_end)
-    ortho = cd.type == "ORTHO"
+    ortho = E.full(E.chan(cd, "type", 1, [1.0 if cd.type == "ORTHO" else 0.0]))[:, 0] > 0.5     # per frame
     osc_ = E.full(E.chan(cd, "ortho_scale", 1, [cd.ortho_scale]))[:, 0]
     sensor = float(cd.sensor_width)
     T.vp = np.empty((F, 4, 4)); T.view = np.empty((F, 4, 4)); T.campos = np.empty((F, 3)); T.camfwd = np.empty((F, 3))
     T.projpar = np.empty((F, 3)); T.near = near; T.far = far; T.ortho = ortho
     for i in range(F):
         V = np.linalg.inv(Wc[i])
-        if ortho:
+        if ortho[i]:
             hw = osc_[i] / 2
             hh = hw * H / W
             P = np.array([[1 / hw, 0, 0, 0], [0, 1 / hh, 0, 0], [0, 0, -2 / (far - near[i]), -(far + near[i]) / (far - near[i])], [0, 0, 0, 1.0]])
@@ -689,7 +693,7 @@ def _lights(s, E, T, st):
 def _sun_views(T, i, L, angle, s):
     """Two orthographic shadow maps for the key light: one tight around what the camera looks at, one wide."""
     focus = float(T.focus[i])
-    width = focus * T.sensor / max(float(T.lens[i]), 1e-3) if not T.ortho else 2.0 * T.projpar[i][1] * s.size[0] / s.size[1]
+    width = focus * T.sensor / max(float(T.lens[i]), 1e-3) if not T.ortho[i] else 2.0 * T.projpar[i][1] * s.size[0] / s.size[1]
     target = T.campos[i] + T.camfwd[i] * focus
     up = np.array([0.0, 0, 1]) if abs(L[2]) < 0.99 else np.array([0.0, 1, 0])
     x = np.cross(up, L); x /= np.linalg.norm(x)
@@ -959,7 +963,7 @@ class Renderer:
         sh.bind()
         sh.uniform_sampler("objtex", self.objtex)
         sh.uniform_float("viewproj", _mat(vp))
-        sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0))
+        sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho[i] else 0.0))
         sh.uniform_float("ink", (float(T.ink[i, 0]), float(T.ink[i, 1])))
         sh.uniform_int("mode", mode)
 
@@ -1075,14 +1079,14 @@ class Renderer:
         def mask_setup(sh):
             self._light_uniforms(sh, T, i)
             sh.uniform_sampler("gb0", self.gb0); sh.uniform_sampler("gb1", self.gb1); sh.uniform_sampler("gdepth", self.gdepth)
-            sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0))
+            sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho[i] else 0.0))
             sh.uniform_float("invvp", _mat(invvp))
             sh.uniform_float("projpar", (*T.projpar[i], 0.0))
         if not self.preview:
             self._fs("mask", self.fb_mask, self.mw, self.mh, mask_setup)
             self._fs("maskblur", self.fb_maskb, self.mw, self.mh, lambda sh: (
                 sh.uniform_sampler("t_mask0", self.mask0), sh.uniform_sampler("t_mask1", self.mask1), sh.uniform_sampler("gb1", self.gb1),
-                sh.uniform_sampler("gdepth", self.gdepth), sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0)),
+                sh.uniform_sampler("gdepth", self.gdepth), sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho[i] else 0.0)),
                 sh.uniform_float("invvp", _mat(invvp))))
         self._tic("shadow mask", t0)
         t0 = time.perf_counter()
@@ -1093,7 +1097,7 @@ class Renderer:
             sh.uniform_sampler("gb0", self.gb0); sh.uniform_sampler("gb1", self.gb1); sh.uniform_sampler("gdepth", self.gdepth)
             if not self.preview:
                 sh.uniform_sampler("t_mask0", self.mask0b); sh.uniform_sampler("t_mask1", self.mask1b)
-            sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0))
+            sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho[i] else 0.0))
             sh.uniform_float("invvp", _mat(invvp)); sh.uniform_float("vp", _mat(vp)); sh.uniform_float("nextvp", _mat(T.nextvp[i]))
             sh.uniform_float("projpar", (*T.projpar[i], 0.0))
         self._fs("resolve", self.fb_res, W, H, res_setup)
@@ -1106,7 +1110,7 @@ class Renderer:
             self._fs("ssr", self.fb_refl, W, H, lambda sh: (
                 sh.uniform_sampler("t_in", self.c_color), sh.uniform_sampler("t_aux", self.c_aux), sh.uniform_sampler("t_surf", self.c_surf),
                 sh.uniform_float("invvp", _mat(invvp)), sh.uniform_float("vp", _mat(vp)),
-                sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho else 0.0)), sh.uniform_float("camfwd", (*T.camfwd[i], 0.0))))
+                sh.uniform_float("campos", (*T.campos[i], 1.0 if T.ortho[i] else 0.0)), sh.uniform_float("camfwd", (*T.camfwd[i], 0.0))))
             self._fs("spread", self.fb_color2, W, H, lambda sh: (
                 sh.uniform_sampler("t_in", self.c_color), sh.uniform_sampler("t_refl", self.c_refl), sh.uniform_sampler("t_surf", self.c_surf)))
             opaque = self.c_color2
@@ -1156,15 +1160,24 @@ class Renderer:
                 else:
                     sel = ()
                 if len(sel):
-                    cnt = st.p_count[sel]
-                    if (cnt == cnt[0]).all():
-                        idx = (st.p_start[sel][:, None] + np.arange(cnt[0])[None, :]).astype(np.uint32)
-                    else:
-                        idx = np.concatenate([np.arange(a, a + c, dtype=np.uint32) for a, c in zip(st.p_start[sel], cnt)])
-                    ibo = gpu.types.GPUIndexBuf(type="TRIS", seq=np.ascontiguousarray(idx).reshape(-1, 3))
+                    # Particles with a body of their own that are still mostly there (a flame, a spark) are drawn
+                    # first and leave their depth behind, so a veil (smoke) only covers them where it really is in
+                    # front, pixel by pixel. Sorting whole particles by their centres let a puff of smoke whose
+                    # centre was nearer hide the fire inside it.
+                    firm = st.p_solid[sel] & (rows[st.p_ids[sel], 3, 3] >= 0.5)
                     sh = use("r")
-                    S.face_culling_set("NONE"); S.depth_test_set("LESS_EQUAL"); S.depth_mask_set(False); S.blend_set("ALPHA_PREMULT")
-                    gpu.types.GPUBatch(type="TRIS", buf=self.vbo_rigid, elem=ibo).draw(sh)
+                    S.face_culling_set("NONE"); S.depth_test_set("LESS_EQUAL"); S.blend_set("ALPHA_PREMULT")
+                    for grp, write in ((sel[firm], True), (sel[~firm], False)):
+                        if not len(grp):
+                            continue
+                        cnt = st.p_count[grp]
+                        if (cnt == cnt[0]).all():
+                            idx = (st.p_start[grp][:, None] + np.arange(cnt[0])[None, :]).astype(np.uint32)
+                        else:
+                            idx = np.concatenate([np.arange(a, a + c, dtype=np.uint32) for a, c in zip(st.p_start[grp], cnt)])
+                        ibo = gpu.types.GPUIndexBuf(type="TRIS", seq=np.ascontiguousarray(idx).reshape(-1, 3))
+                        S.depth_mask_set(write)
+                        gpu.types.GPUBatch(type="TRIS", buf=self.vbo_rigid, elem=ibo).draw(sh)
                 S.face_culling_set("NONE"); S.blend_set("NONE"); S.depth_test_set("NONE"); S.depth_mask_set(False)
         self._tic("see-through", t0)
 
@@ -1178,7 +1191,7 @@ class Renderer:
         self._fs("merge", self.fb_m, W, H, merge)
         color, glow = self.m_color, self.m_glow
         free = list(self.p)
-        if T.fstop is not None and not T.ortho and T.fstop[i] < 60 and not self.preview:
+        if T.fstop is not None and not T.ortho[i] and T.fstop[i] < 60 and not self.preview:
             f = float(T.lens[i]) / 1000.0
             Sd = max(float(T.dof_focus[i]), f * 1.5)
             scale = f * f / (float(T.fstop[i]) * (Sd - f)) / (T.sensor / 1000.0) * W * 0.5

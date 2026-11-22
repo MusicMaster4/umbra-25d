@@ -55,6 +55,7 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
     size = (1920, 1080)
     ground = True          # set False for space / sky / abstract scenes
     check_clipping = True  # preflight warning when people / movers pass through solid props
+    check_zfight = True    # preflight warning when two surfaces lie in the same plane and overlap (they would flicker)
     solid_shadows = True   # opaque casters cast solid shadows drawn once per frame (False: redrawn for every sample)
     overlay_cache = True   # reuse the 2D overlay's picture while nothing in it changes (False: render it every frame)
     seed = 7
@@ -255,13 +256,15 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
         return grp
 
     # ------------------------------------------------------------------ people
-    def person(self, at=(0, 0), face=None, color=None, pose="stand", height=1.75, build="man", hair="short",
+    def person(self, at=(0, 0), face=None, color=None, pose="stand", height=None, build="man", hair="short",
                hat=None, outfit=None, mat="flat", light=None, idle=1.0, heading=0.0, name="person", parent=None):
         """Posable silhouette figure. See umbra/people.py (POSES) and AGENTS.md.
         build: man woman slim heavy child | hair: short long bob bun pony curly afro spiky mohawk bald
         hat: tophat fedora cap helmet beanie hood crown chef | outfit: dress skirt gown robe coat backpack
         light: colour-spill power in watts (None = look default, 0 = off)."""
         from .people import Person
+        if height is None:                               # (a child's head is bigger: 1.15 puts the top of it at about 1.2 m)
+            height = 1.15 if build == "child" else 1.75
         obj = bpy.data.objects.new(name, None)
         obj.rotation_mode = "YXZ"
         self.bscene.collection.objects.link(obj)
@@ -1061,6 +1064,44 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
         if len(rows) > 8:
             self.warn(f"clipping: ...and {len(rows) - 8} more mesh overlaps")
 
+    def _zfight_check(self):
+        """Flag surfaces that share a plane and overlap (see umbra/zfight.py): they would flicker against each other."""
+        from . import zfight
+        nodes = []
+        for n in self._mesh_nodes():
+            if getattr(n, "mat", None) in zfight.SKIP_MATS:
+                continue
+            a, attached = n, False
+            while a is not None:
+                if type(a).__name__ in ("PartNode", "Person"):       # bodies, hair, held and worn things
+                    attached = True
+                a = a.parent
+            if not attached:
+                nodes.append(n)
+        rows = zfight.find(self, nodes, [i * 0.5 for i in range(int(self.duration / 0.5) + 1)],
+                           ground=0.0 if self.floor is not None else None)
+
+        def tag(n):
+            return f"'{n.name}'" + (f" (line {n.src_line})" if getattr(n, "src_line", 0) else "")
+        for area, a, b, w, t0, t1 in rows[:6]:
+            when = "" if (t0 <= 0.0 and t1 >= self.duration - 0.5) else (f" at t={t0:.1f}s" if t1 - t0 < 0.3 else f" at t={t0:.1f}-{t1:.1f}s")
+            size = f"{area * 1e4:.0f} cm2" if area < 0.1 else f"{area:.2f} m2"
+            if a is b:
+                self.warn(f"z-fighting? {tag(a)} has two faces in the same plane, overlapping by {size} near ({w[0]:.1f}, {w[1]:.1f}, {w[2]:.1f})"
+                          f"{when}: they will flicker against each other. Move one of the parts of that mesh at least 5 mm along "
+                          f"the surface's normal, or make them one face.")
+            else:
+                self.warn(f"z-fighting? {tag(a)} and {tag(b)} lie in the same plane, overlapping by {size} near ({w[0]:.1f}, {w[1]:.1f}, {w[2]:.1f})"
+                          f"{when}: the two surfaces will flicker against each other. Move one of them at least 5 mm along the "
+                          f"surface's normal (sheet -t {(t0 + min(t1, t0 + 1.0)) / 2:.1f} marks the spot in magenta); if one is "
+                          f"meant to replace the other there, hide the other, or say it is intended with a.allow(b).")
+        if self.q.get("flags"):
+            for area, a, b, w, t0, t1 in rows[:8]:
+                self.dot(tuple(float(x) for x in w), r=26, ring=True, color="#ff2bd6", t=max(t0 - 0.05, 0.0), out=t1 + 0.2)
+                self.dot(tuple(float(x) for x in w), r=4, color="#ff2bd6", t=max(t0 - 0.05, 0.0), out=t1 + 0.2)
+        if len(rows) > 6:
+            self.warn(f"z-fighting: ...and {len(rows) - 6} more pairs of surfaces in one plane")
+
     def _obstacles(self):
         """Footprints (x0, y0, x1, y1) of furniture-sized static props, for walk() to route around."""
         out = []
@@ -1187,13 +1228,24 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
         if first and self.check_clipping and self._checks:
             try:
                 self._clip_check()
-            except Exception as ex:                                  # a check must never stop a render
+            except Exception as ex:                                  # a check must never stop a render...
+                if self._checks == "film":                           # ...but lint is there to say what is wrong
+                    raise
                 print("UMBRA_WARN clipping check skipped:", repr(ex))
         if first and self.check_clipping and self._checks:
             try:
                 self._mesh_check(frames)
             except Exception as ex:
+                if self._checks == "film":
+                    raise
                 print("UMBRA_WARN mesh check skipped:", repr(ex))
+        if first and self.check_zfight and self._checks:
+            try:
+                self._zfight_check()
+            except Exception as ex:
+                if self._checks == "film":
+                    raise
+                print("UMBRA_WARN z-fighting check skipped:", repr(ex))
         B = (Capture if self._capture else Baker)(self.fps, frames, self._cuts, film=(self.n_frames + 1) if self._film else None)
         for fn in self._post:              # things that need the final camera / targets (labels...)
             fn(B)

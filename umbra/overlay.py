@@ -208,9 +208,36 @@ class OverlayMixin:
             else:
                 raise ValueError(f"unknown enter {enter!r}: fade rise drop slide wipe type letters words pop flicker cut")
         g.body = body
+        if isinstance(at, str):                  # a named spot: kept inside the area cinema bars leave open
+            a = at.replace("-", "_")
+            self._safe_register(g, "top" if a.startswith("top") else "bottom" if a.startswith("bottom") else None)
         if out is not None:
             self._exit(g, out, exit)
         return g
+
+    # ------------------------------------------------------------------ safe area (letterbox)
+    def _bar_h(self, tt):
+        """Height in px of the letterbox bar at time tt (0 without one): the safe area shrinks by it."""
+        h = 0.0
+        for track, bh in self.__dict__.get("_bars", ()):
+            y = float(track.at(tt)[1])               # the top bar's centre
+            h = max(h, min(max(y + bh / 2, 0.0), bh))
+        return h
+
+    def _safe_register(self, n, vert):
+        """Move overlay node n down (vert='top') or up ('bottom') by the letterbox bar height. Resolved when positions
+        are finalised, so a caption made before s.letterbox(...) still ends up above the bar."""
+        if vert not in ("top", "bottom"):
+            return
+        sgn = 1.0 if vert == "top" else -1.0
+
+        def late(B, n=n):
+            if n.__dict__.get("_safe_done") or not self.__dict__.get("_bars"):
+                return
+            n._safe_done = True
+            n.pos.add(lambda tt: np.array([0.0, sgn * self._bar_h(tt), 0.0]))
+        n._safe = vert
+        self._post.append(late)
 
     def _exit(self, g, out, exit="fade", dur=0.45):
         for n in getattr(g, "glyphs", [g]):
@@ -236,6 +263,7 @@ class OverlayMixin:
             p = g.pos.default
             tg = self.text(who, at=(p[0], p[1] - g.size * 1.25), style="tag", anchor="center", t=t, out=out, enter="fade",
                            color=self.look.text_dim)
+            self._safe_register(tg, getattr(g, "_safe", None))
             g.who = tg
         return g
 
@@ -247,6 +275,7 @@ class OverlayMixin:
             p = g.pos.default
             g.sub = self.text(sub, at=(p[0], p[1] + g.size * 0.62), style="label", anchor="center", t=t + 0.5, out=out,
                               enter="fade", color=self.look.text_dim)
+            self._safe_register(g.sub, getattr(g, "_safe", None))
         return g
 
     def stamp(self, body, at="bottom_left", t=0.0, out=None, style="mono", enter="type", rule=True, **kw):
@@ -256,6 +285,7 @@ class OverlayMixin:
             p = g.pos.default
             x0 = p[0] if "right" not in str(at) else p[0] - 34
             r = self.rect((x0, p[1] - g.size * 1.25), (34, 3), color=self.look.accent, t=t, out=out, anchor="left")
+            self._safe_register(r, getattr(g, "_safe", None))
             g.rule = r
         return g
 
@@ -416,10 +446,11 @@ class OverlayMixin:
                     base["p"] = (p[0] + ox, p[1] + oy)
                 return base["p"]
         else:
-            def corner(tt):                                  # follow the target but never leave the frame
-                p = f(tt)
+            def corner(tt):                                  # follow the target but never leave the frame (or go
+                p = f(tt)                                    # under the cinema bars)
+                bar = self._bar_h(tt)
                 x = min(max(p[0] + ox, 24 + (bw if ox < 0 else 0)), self.W - 24 - (0 if ox < 0 else bw))
-                y = min(max(p[1] + oy, 24 + (bh if oy <= 0 else 0)), self.H - 24 - (0 if oy <= 0 else bh))
+                y = min(max(p[1] + oy, 24 + bar + (bh if oy <= 0 else 0)), self.H - 24 - bar - (0 if oy <= 0 else bh))
                 return (x, y)
         g = self._overlay_group(name)
         left = 0.0 if ox >= 0 else -bw           # box spans [left, left + bw] x [top, top + bh] relative to the corner
@@ -506,8 +537,11 @@ class OverlayMixin:
         return n
 
     def letterbox(self, amount=0.105, t=0.0, dur=0.0, color="black"):
-        """Cinema bars (fraction of the frame height each). dur > 0 slides them in."""
+        """Cinema bars (fraction of the frame height each). dur > 0 slides them in. They cover the picture and the
+        leader lines / dots, never text: captions, stamps, counters, clocks and labels stay inside the area they
+        leave open (moving with them while they slide in)."""
         h = self.H * amount
+        z = 11.5                                 # above the picture and the 2D shapes (<= 11), below all text (12)
         out = []
         for sgn in (-1, 1):
             m = Mesh()
@@ -518,9 +552,11 @@ class OverlayMixin:
             n.scl.set((self.W + 4, h, 1))
             n.color(color)
             if dur > 0:
-                n.pos.set((self.W / 2, y_out, 90.0))
-                n.pos.to((self.W / 2, y_in, 90.0), t, dur, "inout")
+                n.pos.set((self.W / 2, y_out, z))
+                n.pos.to((self.W / 2, y_in, z), t, dur, "inout")
             else:
-                n.pos.set((self.W / 2, y_in, 90.0))
+                n.pos.set((self.W / 2, y_in, z))
+            if sgn < 0:
+                self.__dict__.setdefault("_bars", []).append((n.pos, h))
             out.append(n)
         return out

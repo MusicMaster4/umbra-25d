@@ -189,7 +189,7 @@ class OneMinute(Scene):
             p.hide(th)
 
         # the chase arrives too late
-        pat.run([(7.6, 1.0), (6.0, 1.0), (2.0, 2.6), (-2.4, 3.5), (-3.1, 4.4), (-3.1, 7.0), (-3.3, 14.0)],
+        pat.run([(7.6, 1.0), (6.0, 1.0), (2.0, 2.6), (-2.6, 3.2), (-3.25, 4.2), (-3.2, 7.0), (-3.3, 14.0)],   # (clear of the open door leaf)
                 t=40.0, dur=6.6)
         th = next(k / 30 for k in range(1200, 1500) if pat.world(k / 30)[1] > 9.5)
         pat.hide(th)
