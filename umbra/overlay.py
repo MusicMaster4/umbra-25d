@@ -13,6 +13,7 @@ import bpy
 from .geom import Mesh
 from .track import FnTrack, Track, ease as _ease
 from .colors import lin
+from . import _check
 
 FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 FONTS = {
@@ -34,6 +35,11 @@ STYLES = {
     "display": dict(font="label_bold", size=150, tracking=0.01, upper=True),
     "heading": dict(font="sans_bold", size=52, tracking=-0.01),
 }
+# named places on the canvas for `at=` (text, caption, stamp, counter, clock, title); "-" and "_" are the same
+SPOTS = ("top_left", "top", "top_right", "left", "center", "right", "bottom_left", "bottom", "bottom_right")
+_SPOT_ALIASES = ("centre", "middle", "top_center", "top_centre", "bottom_center", "bottom_centre", "center_left",
+                 "center_right", "topleft", "topright", "bottomleft", "bottomright")
+LABEL_STYLES = ("box", "tag", "line", "plain")
 MARGIN = 84
 CAP = 0.70            # cap height / font size (close enough for all bundled faces)
 
@@ -127,7 +133,12 @@ class OverlayMixin:
         'bottom_left' 'bottom' 'bottom_right'. style: label tag caption small mono data title quote display heading.
         enter: fade rise drop slide wipe type letters words pop flicker cut | exit: fade sink wipe cut.
         Returns a group Node (move / fade / scale it like anything else)."""
-        st = dict(STYLES[style])
+        st = dict(STYLES[_check.choice(style, STYLES, "text", "style")])
+        if isinstance(at, str):
+            if at.replace("-", "_") not in SPOTS + _SPOT_ALIASES:
+                _check.choice(at, SPOTS, "text", "at", "place")
+        else:
+            _check.point(at, "text", "at", unit="px (or a named place: top_left, bottom, ...)")
         font = font or st["font"]
         size = size or st["size"]
         tracking = st["tracking"] if tracking is None else tracking
@@ -419,6 +430,7 @@ class OverlayMixin:
         """Callout attached to a 3D point (Node, anchor, or (x, y, z)); it follows the target.
         style: box (outlined) | tag (filled) | line (underlined) | plain.  offset = px from target to the label's
         near corner (negative y = above).  fixed=True pins the label where it first appears; the leader still follows."""
+        _check.choice(style, LABEL_STYLES, "label", "style")
         col = color or self.look.text
         if upper:
             body = body.upper()

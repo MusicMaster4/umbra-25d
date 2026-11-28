@@ -412,7 +412,13 @@ def chunks(f0, f1, jobs):
 
 def run(a):
     mode = a["mode"]
+    if mode == "inspect":                                  # a model file, not a scene
+        from umbra import models
+        models.inspect_file(a["path"], a.get("given"))
+        return
     cls = load_scene_class(a["scene"], a.get("cls"))
+    if a.get("cam"):                                  # still / sheet --cam ...: an inspection camera (Scene._finalize)
+        cls._inspect_cam = dict(a["cam"])
     fps = int(cls.fps)
     if mode == "info":
         print("UMBRA_INFO " + json.dumps(_info(cls)))
@@ -468,7 +474,7 @@ def run(a):
         sheet = np.zeros((rows * h + (rows - 1) * gap, cols * w + (cols - 1) * gap, 3), dtype=np.uint8)
         for i, (t, img) in enumerate(shots):
             y0, x0 = (i // cols) * (h + gap), (i % cols) * (w + gap)
-            sheet[y0:y0 + h, x0:x0 + w] = _stamp(img, f"{t:g}s")
+            sheet[y0:y0 + h, x0:x0 + w] = _stamp(img, f"{t:g}s") if a.get("stamp", True) else img
         _save_rgb(sheet, a["out"])
         print(f"UMBRA_OUT {a['out']}")
         return
@@ -494,7 +500,7 @@ def run(a):
         if not a.get("safe"):
             _keep(s)
         r = s.bscene.render
-        r.use_stamp = True
+        r.use_stamp = bool(a.get("stamp", True))
         for k in ("time", "date", "frame", "frame_range", "camera", "lens", "scene", "marker", "filename",
                   "sequencer_strip", "render_time", "memory", "hostname"):
             try:

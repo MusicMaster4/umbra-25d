@@ -14,6 +14,10 @@ import bpy
 from .colors import lin
 
 _N = "ShaderNode"
+# the materials a scene asks for by name (mat=...): `python -m umbra api mat`
+MATERIALS = {"clay": "lit, matte (the default)", "satin": "lit, a soft sheen", "gloss": "lit, shiny (mirrors lights)",
+             "metal": "lit, metallic", "glass": "lit, see-through", "water": "rippling glossy water surface",
+             "flat": "unlit colour that glows (subjects, silhouettes)", "fill": "unlit colour, no glow (masks, blueprint bodies)"}
 
 
 def _clear(nt):

@@ -7,8 +7,22 @@
 import math
 import numpy as np
 from .geom import Mesh
-from .xform import v3, norm
+from .xform import norm, v3 as _v3
 from .track import noise1
+from . import _check
+
+# the kind= / walls= options of the props (`python -m umbra api kind`)
+CAR_KINDS = dict(sedan=(4.4, 1.8, 0.62), van=(5.0, 1.95, 1.25), truck=(6.6, 2.3, 1.2), police=(4.5, 1.8, 0.62), taxi=(4.4, 1.8, 0.62))
+LAMP_KINDS = ("pendant", "floor", "desk", "street", "gas")
+BOAT_KINDS = ("fishing", "ship", "sail")
+TREE_KINDS = ("round", "pine", "palm", "bare")
+ROOM_SIDES = ("n", "e", "s", "w")
+CABIN_WALLS = {"left": (-1,), "right": (1,), "both": (-1, 1), "": ()}
+
+
+def v3(p, z=0.0):
+    """xform.v3 with the point checked (props are made once, while the scene is built)."""
+    return _v3(_check.point(p), z)
 
 
 def _slab(pts, n, th):
@@ -44,6 +58,8 @@ def _wall(m, a, b, h, th, openings=(), z0=0.0, **kw):
 class KitMixin:
     # ================================================================== furniture
     def chair(self, at=(0, 0), rot=0, seat=0.46, **kw):
+        """Four-legged chair facing +Y (its back is on the -Y side); `seat` = seat height. Sit someone: put the person at
+        the same `at` and heading and call p.sit(seat=chair.seat)."""
         m = Mesh()
         m.box((0.44, 0.44, 0.045), at=(0, 0, seat - 0.022))
         m.box((0.44, 0.04, 0.5), at=(0, -0.2, seat + 0.27), rot=(-7, 0, 0))
@@ -55,6 +71,7 @@ class KitMixin:
         return n
 
     def stool(self, at=(0, 0), h=0.72, **kw):
+        """Round bar stool, seat `h` metres up (.seat)."""
         m = Mesh().cyl(0.19, 0.05, at=(0, 0, h - 0.05)).cyl(0.03, h - 0.05).cyl(0.2, 0.03)
         n = self.add(m, at=v3(at), name=kw.pop("name", "stool"), **kw)
         n.seat = h
@@ -82,6 +99,7 @@ class KitMixin:
         return n
 
     def desk(self, at=(0, 0), size=(1.5, 0.7), h=0.74, rot=0, monitor=True, **kw):
+        """Office desk, size = (width, depth), top at `h`; the sitter's side is -Y. monitor=True adds a glowing screen."""
         w, d = size
         m = Mesh()
         m.box((w, d, 0.04), at=(0, 0, h - 0.02))
@@ -96,6 +114,7 @@ class KitMixin:
         return n
 
     def sofa(self, at=(0, 0), w=1.9, rot=0, **kw):
+        """Sofa `w` metres wide facing +Y (.seat = seat height)."""
         m = Mesh()
         m.box((w, 0.85, 0.3), at=(0, 0, 0.1), bottom=True, bevel=0.04).box((w, 0.2, 0.52), at=(0, -0.33, 0.38), bottom=True, rot=(-6, 0, 0), bevel=0.04)
         m.box((0.18, 0.85, 0.5), at=(-w / 2 + 0.09, 0, 0.1), bottom=True).box((0.18, 0.85, 0.5), at=(w / 2 - 0.09, 0, 0.1), bottom=True)
@@ -104,6 +123,7 @@ class KitMixin:
         return n
 
     def bed(self, at=(0, 0), size=(1.5, 2.0), rot=0, **kw):
+        """Bed, size = (width, length); headboard and pillows at the +Y end."""
         w, d = size
         m = Mesh()
         m.box((w, d, 0.28), at=(0, 0, 0.12), bottom=True).box((w + 0.06, 0.06, 0.9), at=(0, d / 2 + 0.03, 0), bottom=True)
@@ -133,6 +153,7 @@ class KitMixin:
         return self.add(m, at=v3(at), rot=rot, name=kw.pop("name", "shelf"), **kw)
 
     def crate(self, at=(0, 0), size=0.6, rot=0, **kw):
+        """Plain box standing on `at`: size = one number (a cube) or (x, y, z). Takes add()'s options (parent=, color=...)."""
         s3 = (size,) * 3 if isinstance(size, (int, float)) else size
         return self.add(Mesh().box(s3, bottom=True), at=v3(at), rot=rot, name=kw.pop("name", "crate"), **kw)
 
@@ -150,9 +171,11 @@ class KitMixin:
         return self.add(m, at=v3(at), name=kw.pop("name", "crates"), **kw)
 
     def barrel(self, at=(0, 0), **kw):
+        """Barrel, 0.9 m tall, 0.6 m across."""
         return self.add(Mesh().lathe([(0.24, 0), (0.3, 0.3), (0.3, 0.6), (0.24, 0.9)], seg=20), at=v3(at), name=kw.pop("name", "barrel"), **kw)
 
     def plant(self, at=(0, 0), h=1.1, seed=0, **kw):
+        """Potted plant about `h` metres tall (seed varies the foliage)."""
         m = Mesh().cyl(0.17, 0.3, r2=0.2, seg=16)
         rng = np.random.default_rng(seed)
         for i in range(7):
@@ -161,6 +184,7 @@ class KitMixin:
         return self.add(m, at=v3(at), name=kw.pop("name", "plant"), **kw)
 
     def bottle(self, at=(0, 0, 0), **kw):
+        """Wine bottle, 0.31 m tall; `at` is its base (give z = the table top)."""
         kw.setdefault("mat", "gloss")
         return self.add(Mesh().lathe([(0.036, 0), (0.038, 0.17), (0.014, 0.25), (0.014, 0.31)], seg=16), at=v3(at), name=kw.pop("name", "bottle"), **kw)
 
@@ -182,6 +206,7 @@ class KitMixin:
         return self.add(m, at=v3(at), name=kw.pop("name", "glass"), **kw)
 
     def plate(self, at=(0, 0, 0), r=0.13, **kw):
+        """Dinner plate of radius r; `at` is its base (give z = the table top)."""
         return self.add(Mesh().lathe([(r * 0.6, 0), (r, 0.018)], seg=28), at=v3(at), name=kw.pop("name", "plate"), **kw)
 
     def candle(self, at=(0, 0, 0), h=0.16, power=14.0, color="#ffb45e", t=0.0, shadow=False, **kw):
@@ -205,6 +230,7 @@ class KitMixin:
         """pendant (hangs from h) | floor | desk | street (modern, arm toward +Y) | gas (Victorian post lamp).
         power in watts (default per kind: 260 / 260 / 60 / 1500 / 420). Returns a group with .light and .bulb;
         rot turns the whole lamp. shadow=False for background lamps (saves render time)."""
+        _check.choice(kind, LAMP_KINDS, "lamp")
         g = self.group("lamp", at=v3(at), rot=rot)
         m = Mesh()
         r_bulb, scale_b = 0.05, 1.0
@@ -270,6 +296,10 @@ class KitMixin:
         doors / windows: [(side, offset_from_wall_centre, width)], e.g. doors=[("n", -1.2, 0.9)].
         floor: colour for a floor slab (None = use the scene ground). Returns Node (.w, .d, .h)."""
         w, d = size
+        for side in list(walls) + [o[0] for o in list(doors) + list(windows)]:
+            if side not in ROOM_SIDES:
+                raise _check.UnknownName(f"room(walls={walls!r}, doors={list(doors)!r}, windows={list(windows)!r}): unknown side {side!r}. "
+                                     f"Sides: n e s w (north = +Y); walls='nw' builds the north and west walls")
         m = Mesh()
         ends = {"n": ((-w / 2, d / 2), (w / 2, d / 2)), "s": ((-w / 2, -d / 2), (w / 2, -d / 2)),
                 "w": ((-w / 2, -d / 2), (-w / 2, d / 2)), "e": ((w / 2, -d / 2), (w / 2, d / 2))}
@@ -294,12 +324,14 @@ class KitMixin:
         return self.add(_wall(Mesh(), a, b, h, th, openings), name=kw.pop("name", "wall"), **kw)
 
     def stairs(self, at=(0, 0), steps=10, w=1.2, rise=0.18, run=0.28, rot=0, **kw):
+        """Solid flight of steps climbing toward +Y from `at`: steps x rise metres high, steps x run metres long, w wide."""
         m = Mesh()
         for i in range(steps):
             m.box((w, run, rise * (i + 1)), at=(0, i * run + run / 2, 0), bottom=True)
         return self.add(m, at=v3(at), rot=rot, name=kw.pop("name", "stairs"), **kw)
 
     def fence(self, pts, h=1.0, gap=0.16, **kw):
+        """Picket fence along a polyline of (x, y) points, `h` metres high, one picket every `gap` metres, with two rails."""
         m = Mesh()
         pts = [v3(p) for p in pts]
         for a, b in zip(pts[:-1], pts[1:]):
@@ -403,7 +435,7 @@ class KitMixin:
     # ================================================================== vehicles
     def car(self, at=(0, 0), rot=0, kind="sedan", lights=False, light_power=900.0, **kw):
         """sedan | van | truck | police | taxi. lights=True adds real headlight beams. Front is +Y."""
-        L, W, H = dict(sedan=(4.4, 1.8, 0.62), van=(5.0, 1.95, 1.25), truck=(6.6, 2.3, 1.2), police=(4.5, 1.8, 0.62), taxi=(4.4, 1.8, 0.62))[kind]
+        L, W, H = CAR_KINDS[_check.choice(kind, CAR_KINDS, "car")]
         m = Mesh()
         m.box((W, L, H), at=(0, 0, 0.3), bottom=True)
         if kind in ("sedan", "police", "taxi"):
@@ -472,7 +504,7 @@ class KitMixin:
         width = aisle + sw * (nl + nr) + 0.24
         length = rows * pitch + 0.7
         m.box((width, length, 0.06), at=(0, 0, -0.03))
-        sides = {"left": (-1,), "right": (1,), "both": (-1, 1), "": ()}[walls]
+        sides = CABIN_WALLS[_check.choice(walls, CABIN_WALLS, "cabin", "walls")]
         for sx in sides:
             x = sx * width / 2
             ops = [(length / 2 + y + 0.1, 0.3, 0.95, 1.38) for y in ys]
@@ -520,6 +552,7 @@ class KitMixin:
 
     def boat(self, at=(0, 0), rot=0, length=9.0, kind="fishing", **kw):
         """fishing | ship (cargo-ish, 10x bigger feel when length ~60) | sail. Nose +Y, floats at z=0."""
+        _check.choice(kind, BOAT_KINDS, "boat")
         L = length
         B = L * 0.3
         m = Mesh()
@@ -583,6 +616,7 @@ class KitMixin:
         return n
 
     def train(self, at=(0, 0), cars=3, rot=0, **kw):
+        """Passenger train: `cars` carriages of 16 m, the first one's centre on `at`, the rest trailing toward -Y. Nose +Y."""
         m = Mesh()
         for i in range(cars):
             y = -i * 16.4
@@ -633,10 +667,12 @@ class KitMixin:
 
     def tree(self, at=(0, 0), h=5.0, kind="round", seed=0, **kw):
         """round | pine | palm | bare. Low-poly, one object."""
+        _check.choice(kind, TREE_KINDS, "tree")
         return self.add(self._tree_mesh(kind, h, seed), at=v3(at), name=kw.pop("name", "tree"), **kw)
 
     def forest(self, n=40, area=((-20, -20), (20, 20)), kind="pine", h=(4, 8), avoid=None, seed=3, **kw):
         """Many trees merged into one object. avoid = (x, y, radius) keeps a clearing."""
+        _check.choice(kind, TREE_KINDS, "forest")
         rng = np.random.default_rng(seed)
         m = Mesh()
         pm = [self._tree_mesh(kind, 1.0, seed + i) for i in range(4)]
@@ -650,6 +686,7 @@ class KitMixin:
         return self.add(m, name=kw.pop("name", "forest"), **kw)
 
     def rocks(self, n=8, at=(0, 0), spread=3.0, size=(0.3, 1.0), seed=0, **kw):
+        """n boulders scattered within `spread` metres of `at`, radii in `size`, merged into one object."""
         rng = np.random.default_rng(seed)
         m = Mesh()
         for i in range(n):
@@ -682,6 +719,7 @@ class KitMixin:
         return self.terrain((2 * r, 2 * r), (res, res), hf, at=at, name=kw.pop("name", "mountain"), **kw)
 
     def cloud(self, at=(0, 0, 30), size=8.0, seed=0, **kw):
+        """One puffy cloud about `size` metres across, centred on `at`."""
         rng = np.random.default_rng(seed)
         m = Mesh()
         for i in range(7):

@@ -19,6 +19,7 @@ from .geom import Mesh
 from .node import Node, LightNode
 from .track import Track, noise1, ease as _ease
 from .xform import rx, ry, rz, tr, v3, norm, Path, mat_to_quat, yaw_to
+from . import _check
 
 # ----------------------------------------------------------------------------- skeleton (metres, 1.75 m figure)
 HIP_H = 0.94
@@ -141,6 +142,18 @@ POSES = {
             "knee_l": 90, "knee_r": 90, "hand_l": (-0.15, 0.34, 0.20, 0.75), "hand_r": (0.05, 0.20, 0.44)},
 }
 
+# The poses by what they are for (`python -m umbra api pose`). A pose missing here is still listed there, under "more".
+POSE_GROUPS = {
+    "standing": ("stand", "attention", "relaxed", "tpose", "arms_open"),
+    "seated": ("sit", "sit_back", "sit_lean", "sit_table", "sit_floor", "desk", "drive", "eat"),
+    "low": ("crouch", "kneel", "lean_over", "examine", "cower"),
+    "lying (feet toward the heading)": ("lie", "lie_front", "sprawl"),
+    "arms": ("arms_crossed", "hands_hips", "hands_up", "cheer", "wave", "point", "point_up", "reach_up", "salute", "pray", "hug", "toast"),
+    "talking, holding, handling": ("phone", "think", "drink", "talk", "shrug", "carry", "push", "aim"),
+    "fighting": ("guard", "punch", "punch_l", "kick", "recoil", "choke", "grab"),
+    "football": ("windup", "strike", "dive"),
+    "in motion": ("hang", "float", "fall", "run_pose", "dance"),
+}
 
 # How closed the hands are in each pose (left, right); anything not listed keeps the relaxed hand.
 for _k, _g in {"punch": (1, 1), "punch_l": (1, 1), "guard": (1, 1), "kick": (0.8, 0.8), "windup": (0.6, 0.6), "strike": (0.6, 0.6),
@@ -784,6 +797,23 @@ def _ring(z, hw, hd, n=16, y=0.0, p=2.0, x=0.0):
     return out
 
 
+OUTFITS = ("dress", "skirt", "gown", "robe", "coat", "backpack")
+HATS = ("tophat", "fedora", "cap", "helmet", "bobby", "beanie", "hood", "crown", "chef")
+
+
+def check_style(call, build="man", hair="short", hat=None, outfit=None):
+    """build / hair / hat / outfit must be names umbra knows (an unknown build or outfit used to fall back to a
+    plain man without a word)."""
+    from . import body
+    _check.choice(build, body.BUILD_BODY, call, "build")
+    if hair not in (None, "bald", "none"):
+        _check.choice(hair, list(body.HAIR) + ["bald"], call, "hair")
+    if hat:
+        _check.choice(hat, HATS + ("headphones",), call, "hat")
+    if outfit:
+        _check.choice(outfit, OUTFITS, call, "outfit")
+
+
 def extras(sk, build="man", hair="short", hat=None, outfit=None):
     """-> {bone: Mesh} of rigid add-ons in bone-local space."""
     hs = 1.22 if build == "child" else 1.0
@@ -1138,6 +1168,7 @@ class Person(Node):
     def pose(self, spec=None, t=0.0, dur=0.5, ease="inout", mirror=False, **over):
         """Blend to a library pose (name), a dict of joints, and/or joint overrides as kwargs.
         Keyword-only joints tweak the pose the figure is in at that moment."""
+        _check.timing(self, t, dur, "pose")
         if spec is None:
             base = self.posetrack.at(t + dur) if (t > 0 or self.posetrack.segs) else self.posetrack.default
             v = pose_vec(None, base=base, **over)
@@ -1163,6 +1194,8 @@ class Person(Node):
         (same heading as the chair). Sitting down on camera: stand the figure ~0.35 m in front of the seat and pass
         step=0.35 - it hinges forward, backs onto the seat and settles (standing inside a chair first would clip)."""
         k = self.height / 1.75
+        _check.number(seat, "sit", "seat")
+        _check.number(table, "sit", "table", none_ok=True)
         if table is not None:                        # hands rest flat on a top `table` metres above the floor
             over.setdefault("hand_l", (-0.16, 0.36, 0.2, table / k))
             over.setdefault("hand_r", (0.16, 0.36, 0.2, table / k))
@@ -1429,7 +1462,12 @@ class Person(Node):
         distance / the style's speed; if you give a dur that implies a faster or slower pace, the stride adapts and
         a walk that would have to slide turns into a jog / run by itself. The cycle is layered on the current pose
         (walk from "stand"; walk from "carry" keeps the arms on the load). avoid=True routes around furniture."""
+        _check.timing(self, t, dur, "walk")
+        if _check._is_node(to) or callable(to):
+            raise _check.not_a_point(to, "walk", "to")
         pts = [to] if not isinstance(to[0], (tuple, list, np.ndarray)) else list(to)
+        for q in pts:
+            _check.point(q, "walk", "to")
         start = self.pos.at(t)
         pts = [start] + [v3(p, start[2]) for p in pts]
         if avoid and self.parent is None:
@@ -1439,7 +1477,7 @@ class Person(Node):
         if run and style == "walk":
             style = "run"
         if style not in GAITS:
-            raise ValueError(f"unknown walk style {style!r}: {' '.join(GAITS)}")
+            _check.choice(style, GAITS, "walk", "style", "walk style")
         G = dict(GAITS[style])
         v = (speed if speed is not None else G["v"]) * k
         if dur is None:
@@ -1568,7 +1606,7 @@ class Person(Node):
     def pace(self, style="walk", t=0.0, dur=4.0):
         """Walk / run on the spot (treadmill, or when something else moves the figure: escalator, parented vehicle,
         a .follow() path). Same styles as walk()."""
-        G = dict(GAITS[style])
+        G = dict(GAITS[_check.choice(style, GAITS, "pace", "style", "walk style")])
         seed = self._seed
         rate = G["v"] / G["stride"]
 
@@ -1588,9 +1626,10 @@ class Person(Node):
         wave  clap  cheer  bow  shrug  look_around  check_watch  facepalm  point(target)  stumble  flinch
         dance  celebrate  climb(height=2.5)  sit_down(seat=0.46, step=0.35)  stand_up(step=0.3)  knock  drink  type  wait
         Each has a natural default duration; pass dur to stretch it."""
-        fn = getattr(self, "_act_" + name, None)
+        fn = getattr(self, "_act_" + name, None) if isinstance(name, str) else None
         if fn is None:
-            raise ValueError(f"unknown action {name!r}: " + " ".join(sorted(n[5:] for n in dir(self) if n.startswith("_act_"))))
+            _check.choice(name, sorted(n[5:] for n in dir(self) if n.startswith("_act_")), "act", "name", "action")
+        _check.timing(self, t, dur, "act")
         self._cache.clear()
         fn(t, dur, **kw)
         self._cache.clear()
@@ -1836,13 +1875,14 @@ class Person(Node):
     def reach(self, side, target, t=0.0, dur=0.5, hold=1e9, blend_out=0.4):
         """Move a hand ('l' / 'r') to a world point / Node / anchor and keep it there for `hold` seconds."""
         from .camera import _target
+        _check.choice(side, ("l", "r"), "reach", "side", "hand ('l' or 'r')")
         self._reach[side].append((t, dur, t + dur + hold, blend_out, _target(target)))
         self._cache.clear()
         return self
 
     def release(self, side, t=0.0, dur=0.4):
         """Let go: end the current reach at time t."""
-        lst = self._reach[side]
+        lst = self._reach[_check.choice(side, ("l", "r"), "release", "side", "hand ('l' or 'r')")]
         for i, (t0, d, t1, bo, f) in enumerate(lst):
             if t0 <= t < t1:
                 lst[i] = (t0, d, t, dur, f)
@@ -1882,6 +1922,7 @@ class Person(Node):
     # ------------------------------------------------------------------ gestures (additive)
     def gesture(self, kind, t=0.0, dur=1.5, amount=1.0):
         """talk | nod | shake | laugh | tremble | struggle | breathe_hard | wave | sway | type | chew"""
+        _check.timing(self, t, dur, "gesture")
         s = self._seed
         a = amount
 
@@ -1955,7 +1996,8 @@ class Person(Node):
             def f(tt, add):
                 add("head", (2.5 * math.sin((tt - t) * 2 * math.pi * 2.6) * env(tt), 0, 0))
         else:
-            raise ValueError(f"unknown gesture {kind!r}: talk nod shake laugh tremble struggle breathe_hard wave sway type chew")
+            _check.choice(kind, ("talk", "nod", "shake", "laugh", "tremble", "struggle", "breathe_hard", "wave", "sway", "type", "chew"),
+                          "gesture", "kind", "gesture")
         self.layers.append((t, t + dur, f))
         self._cache.clear()
         return self
@@ -1987,7 +2029,7 @@ class Person(Node):
         """Attach a prop Node to a hand so it follows it. `at` = where on the hand (palm centre by default).
         upright=True keeps the prop level whatever the arm does (glasses, cups, trays, lanterns, bottles);
         drop = how far below the grip the prop's own origin hangs (a glass held by its bowl: ~0.1)."""
-        hand = self.part["hand_" + side]
+        hand = self.part["hand_" + _check.choice(side, ("l", "r"), "hold", "side", "hand ('l' or 'r')")]
         node.parent_to(hand)
         node.at(pos=at, rot=rot)
         self.layers.append((-1e9, 1e9, lambda tt, add, k="grip_" + side: add(k, 0.45)))      # the fingers close around it
@@ -2019,7 +2061,8 @@ class Person(Node):
 
     def wear(self, mesh, part="head", at=(0, 0, 0), rot=(0, 0, 0), color=None, mat="flat", **kw):
         """Attach an accessory mesh to a body part (keeps its own colour): hats, headphones, badge, bag..."""
-        n = self.scene.add(mesh, at=at, rot=rot, color=color or self.scene.look.accent, mat=mat, parent=self.part[part], **kw)
+        n = self.scene.add(mesh, at=at, rot=rot, color=color or self.scene.look.accent, mat=mat,
+                           parent=self.part[_check.choice(part, self.part, "wear", "part", "body part")], **kw)
         return n
 
     # ------------------------------------------------------------------ evaluation
@@ -2100,6 +2143,8 @@ class Person(Node):
             return super().anchor(name)
         if name == "feet":
             return lambda t: self.world(t)
+        if name not in self._anch:
+            _check.anchor(self.name, name, list(self._anch) + ["feet"])
         part, off = self._anch[name]
         n = self.part[part]
         return lambda t: n.world(t, off)

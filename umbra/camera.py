@@ -9,6 +9,7 @@ import math
 import numpy as np
 from .track import Track, noise1
 from .xform import v3, look_matrix, mat_to_quat, norm  # noqa: F401
+from . import _check
 
 
 def _target(x):
@@ -16,6 +17,9 @@ def _target(x):
     if callable(x):
         return x
     if hasattr(x, "world"):
+        c = getattr(x, "_target_point", None)               # an imported model: the middle of it, not its origin
+        if c is not None:
+            return lambda t: x.world(t, c)
         return lambda t: x.world(t)
     p = v3(x)
     return lambda t: p
@@ -99,6 +103,7 @@ class Camera:
 
     # ------------------------------------------------------------------ authoring
     def _apply(self, t, dur, ease, pos, look, lens, fstop, focus, roll, ortho):
+        _check.timing(self.scene, t, dur, None, "cam.", depth=3)
         jump = dur <= 0
         if pos is not None:
             p = _target(pos)(t + dur)
@@ -196,20 +201,35 @@ class Camera:
         self.pos.fn(g, t, dur, "linear")
         return self
 
-    def frame(self, targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease="inout"):
+    def frame(self, targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease="inout", over=None):
         """Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0).
         az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle.
         t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur.
         A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point.
+        over=(t0, t1): fit them over that whole span instead of one instant - things that move stay in, and so they do
+        through whatever the camera does in the span (an orbit / push / to declared after or before this call): the
+        shot is pulled back until every target is inside the frame at every moment of the span.
         The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account."""
         tt = 0.0 if t is None else t + dur
         targets = list(targets)
+        if not targets:
+            raise ValueError("cam.frame([]): list at least one thing to fit in view (a person, a Node, an anchor or a point)")
         memo = []
 
         def solve():
             if memo:
                 return memo[0]
-            pts = np.vstack([_extent(x, tt) for x in targets])
+            if over is None:
+                pts = np.vstack([_extent(x, tt) for x in targets])
+            else:
+                o0, o1 = float(over[0]), float(over[1])
+                cut = [c for c in self.scene._cuts if o0 + 1e-6 < c <= o1 + 1e-6]       # the shot ends at the next cut
+                if cut:
+                    o1 = min(cut) - 1.0 / self.scene.fps
+                n_s = int(min(max((o1 - o0) / 0.25 + 1, 2), 25)) if o1 > o0 else 1
+                samples = [o0 + (o1 - o0) * i / max(n_s - 1, 1) for i in range(n_s)]
+                per = {s_: np.vstack([_extent(x, s_) for x in targets]) for s_ in samples}
+                pts = np.vstack(list(per.values()))
             lo, hi = pts.min(axis=0), pts.max(axis=0)
             c = (lo + hi) / 2
             a, e = math.radians(az), math.radians(el)
@@ -238,6 +258,8 @@ class Camera:
                 dist = float(np.linalg.norm(c - pos))
                 c = c + right * ox * dist + up * oy * dist
             memo.append((place(c), c))
+            if over is not None:
+                self._fit_span(memo, per, margin)
             return memo[0]
 
         def P(u, start):
@@ -262,6 +284,47 @@ class Camera:
             self.pos.fn(P, t0 + dur, 1e6, "linear")
         return self
 
+    def _fit_span(self, memo, per, margin):
+        """frame(over=...): pull the solved shot back (along the line from its centre) until the points of every
+        sampled moment are inside the frame of the camera as it really is at that moment - orbits, pushes and lens
+        changes included. Works on copies of the camera's tracks, so nothing is evaluated half-built."""
+        import copy
+
+        def fresh(tr):
+            c = copy.copy(tr)
+            c.segs, c.adds, c.jumps, c._starts = list(tr.segs), list(tr.adds), list(tr.jumps), None
+            return c
+        real = (self.pos, self.look, self.lens, self.ortho, self.roll)
+        W, H = self.scene.W, self.scene.H
+        base, prev = memo[0], None
+        try:
+            for _ in range(10):
+                self.pos, self.look, self.lens, self.ortho, self.roll = [fresh(tr) for tr in real]
+                worst = 0.0
+                for s_, pts in per.items():
+                    st = self._state(s_)
+                    if st["ortho"] > 0:                      # an orthographic view does not get wider by backing off
+                        return
+                    m = st["m"]
+                    d = pts - m[:3, 3]
+                    xc, yc, zc = d @ m[:3, 0], d @ m[:3, 1], -(d @ m[:3, 2])
+                    th = self.sensor / (2 * st["lens"])
+                    tv = th * H / W
+                    if float(zc.min()) < 1e-3:               # something behind the camera
+                        worst = max(worst, 2.0)
+                        continue
+                    worst = max(worst, float(max((np.abs(xc) / zc).max() / th, (np.abs(yc) / zc).max() / tv)) * margin)
+                if worst <= 1.002:
+                    return
+                if prev is not None and worst > prev * 0.98:  # backing off does not help (the camera moves through
+                    memo[0] = base                            # the subject, or follows it): keep the plain fit
+                    return
+                prev = worst
+                pos, c = memo[0]
+                memo[0] = (c + (pos - c) * min(worst, 3.0) * 1.01, c)
+        finally:
+            self.pos, self.look, self.lens, self.ortho, self.roll = real
+
     def shake(self, amp=0.08, t=0.0, dur=0.7, freq=16.0, decay=True):
         """Impact shake. amp in metres at the look point."""
         def f(tt, s=0.0):
@@ -279,6 +342,24 @@ class Camera:
             a = 0.006 * amount * d
             return a * np.array([noise1(tt * 0.9, 2), noise1(tt * 0.8, 5), noise1(tt * 1.1, 9)])
         self.look.add(f, t, t + dur)
+        return self
+
+    def inspect(self, pos=None, look=None, lens=None, ortho=None):
+        """Replace the film's camera with a fixed one for the whole film (`still` / `sheet --cam x,y,z --look x,y,z`).
+        Only what is given is replaced; the rest stays as the film has it. Lighting stays aimed as in the film."""
+        if pos is not None:
+            self.pos = Track(v3(pos))
+        if look is not None:
+            self.look = Track(v3(look))
+        if pos is not None or look is not None:
+            self.roll = Track(0.0)
+            self.focus = Track(-1.0)
+        if lens is not None:
+            self.lens = Track(float(lens))
+            if ortho is None:
+                self.ortho = Track(0.0)
+        if ortho is not None:
+            self.ortho = Track(float(ortho))
         return self
 
     # ------------------------------------------------------------------ evaluation

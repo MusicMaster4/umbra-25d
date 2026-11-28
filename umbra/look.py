@@ -19,29 +19,29 @@ class Look:
         # -- backdrop
         self.bg = BG                    # what the camera sees behind everything
         self.ground = "#232323"         # ground plane colour (None = no ground)
-        self.ground_mat = "clay"
+        self.ground_mat = "clay"        # ground material (clay = lit; gloss mirrors the key)
         self.fade = (14.0, 34.0)        # ground/objects dissolve into bg between these radii (m) around fade_center
-        self.fade_center = (0.0, 0.0)
+        self.fade_center = (0.0, 0.0)   # (x, y) the fade radii are measured from
         self.fog = None                 # (start, end[, max]) camera-distance fade into bg
         # -- light rig
         self.ambient = "#ffffff"        # sky light colour
         self.ambient_power = 0.04
         self.key = 1.3                  # sun strength (low: the silhouettes' own glow does much of the lighting)
         self.key_color = "#ffffff"
-        self.key_dir = (-58.0, 46.0)    # (azimuth, elevation) deg, where the light comes FROM. Azimuth is relative
-        self.key_rel = True             # to the first camera angle: 0 = from the camera, -90 = camera-left, 180 = backlight
+        self.key_dir = (-58.0, 46.0)    # (azimuth, elevation) deg, where the key comes FROM (azimuth: see key_rel)
+        self.key_rel = True             # azimuth relative to the first camera angle: 0 = from the camera, -90 = camera-left, 180 = backlight; False = world (0 = from +Y, 90 = from +X)
         self.key_soft = 14.0            # sun angular size (deg) -> shadow softness
         self.fill = 0.25                # shadowless counter light, fraction of key
-        self.fill_color = "#dfe6f5"
-        self.ao = True
+        self.fill_color = "#dfe6f5"     # fill light colour
+        self.ao = True                  # ambient occlusion (contact shading in corners and under things)
         # -- defaults for things you add
         self.prop = "#868686"           # default object colour
         self.mat = "clay"               # default material
-        self.rough = 0.82
+        self.rough = 0.82               # roughness of the clay material
         self.person = "white"           # default silhouette colour
         self.person_light = 1.0         # colour pool each silhouette casts on the floor around it (x 60 W)
         self.ink = False                # outline feature edges
-        self.ink_color = "#f2f2f2"
+        self.ink_color = "#f2f2f2"      # outline colour
         self.ink_width = 1.5            # outline width in px (constant on screen)
         # -- lens & post
         self.glow = 0.3                 # bloom strength around emissive things
@@ -54,9 +54,9 @@ class Look:
         self.motion_blur = 0.4          # shutter (0 = off)
         self.exposure = 0.0
         # -- overlay typography
-        self.text = "#f1f1ef"
-        self.text_dim = "#9a9a98"
-        self.accent = "red"
+        self.text = "#f1f1ef"           # overlay text colour
+        self.text_dim = "#9a9a98"       # secondary text (speaker tags, sub-lines)
+        self.accent = "red"             # accent colour (stamp rules, focus rings, arrows, zones)
         for k, v in kw.items():
             if not hasattr(self, k):
                 raise TypeError(f"Look has no field {k!r}")

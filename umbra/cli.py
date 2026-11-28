@@ -238,15 +238,52 @@ def _probe_nvenc(ff):
         return False
 
 
+def _vec(text, what):
+    """'x,y,z' (or 'x y z') -> [x, y, z]."""
+    try:
+        v = [float(c) for c in text.replace(",", " ").split()]
+    except ValueError:
+        v = []
+    if len(v) != 3:
+        sys.exit(f"umbra: {what} takes three numbers: {what} \"x,y,z\" (metres), got {text!r}")
+    return v
+
+
+def _inspect_cam(a):
+    """--cam / --look / --lens / --ortho -> the inspection camera for the Blender job (None = the film's own)."""
+    ov = {}
+    if getattr(a, "cam", None):
+        ov["pos"] = _vec(a.cam, "--cam")
+    if getattr(a, "cam_look", None):
+        ov["look"] = _vec(a.cam_look, "--look")
+    if getattr(a, "lens", None):
+        ov["lens"] = float(a.lens)
+    if getattr(a, "ortho", None):
+        ov["ortho"] = float(a.ortho)
+    return ov or None
+
+
+def _cam_args(p):
+    p.add_argument("--cam", metavar="X,Y,Z", help="draw the film from an inspection camera at this point instead of the scene's "
+                                                  "camera (the scene file is not changed; lighting stays as in the film)")
+    p.add_argument("--look", dest="cam_look", metavar="X,Y,Z", help="point the inspection camera looks at (default: what the film's camera looks at)")
+    p.add_argument("--lens", type=float, help="inspection camera lens in mm (default: the film's)")
+    p.add_argument("--ortho", type=float, metavar="W", help="orthographic inspection camera, W metres wide")
+
+
 def cmd_still(a):
     scene = os.path.abspath(a.scene)
     times = a.t or [0.0]
     d = _outdir(a)
-    outs = [a.out if (a.out and len(times) == 1) else os.path.join(d, f"{_stem(scene)}_{t:06.2f}s.png") for t in times]
+    cam = _inspect_cam(a)
+    tag = "_cam" if cam else ""                        # (inspection frames never overwrite the film's)
+    outs = [a.out if (a.out and len(times) == 1) else os.path.join(d, f"{_stem(scene)}_{t:06.2f}s{tag}.png") for t in times]
     outs = [os.path.abspath(o) for o in outs]
     t0 = time.time()
-    rc, lines, err = run_blender({"mode": "still", "scene": scene, "cls": a.cls, "quality": a.quality, "times": times, "outs": outs,
-                                  "engine": a.engine})
+    job = {"mode": "still", "scene": scene, "cls": a.cls, "quality": a.quality, "times": times, "outs": outs, "engine": a.engine}
+    if cam:
+        job["cam"] = cam
+    rc, lines, err = run_blender(job)
     if rc != 0:
         _fail(err)
     for o in outs:
@@ -260,11 +297,15 @@ def cmd_still(a):
 def cmd_sheet(a):
     scene = os.path.abspath(a.scene)
     d = _outdir(a)
-    out = os.path.abspath(a.out or os.path.join(d, f"{_stem(scene)}_sheet.jpg"))
+    cam = _inspect_cam(a)
+    out = os.path.abspath(a.out or os.path.join(d, f"{_stem(scene)}_sheet{'_cam' if cam else ''}.jpg"))
     t0 = time.time()
-    rc, lines, err = run_blender({"mode": "sheet", "scene": scene, "cls": a.cls, "times": a.t, "n": a.n, "range": a.range,
-                                  "out": out, "cols": a.cols, "scale": a.scale, "engine": a.engine, "quality": a.quality,
-                                  "tmp": os.path.join(d, ".frames", _stem(scene) + "_sheet")})
+    job = {"mode": "sheet", "scene": scene, "cls": a.cls, "times": a.t, "n": a.n, "range": a.range,
+           "out": out, "cols": a.cols, "scale": a.scale, "engine": a.engine, "quality": a.quality,
+           "tmp": os.path.join(d, ".frames", _stem(scene) + "_sheet")}
+    if cam:
+        job["cam"] = cam
+    rc, lines, err = run_blender(job)
     if rc != 0:
         _fail(err)
     times = a.t or []
@@ -335,6 +376,19 @@ def cmd_blend(a):
     if rc != 0:
         _fail(err)
     print(out)
+
+
+def cmd_inspect(a):
+    """What is inside a model file (size, parts, materials, clips) and a ready-to-paste s.model(...) line. No GPU."""
+    if not os.path.isfile(a.model):
+        sys.exit(f"umbra: no such file {a.model}")
+    rc, lines, err = run_blender({"mode": "inspect", "path": os.path.abspath(a.model), "given": a.model})
+    if rc != 0:
+        print("umbra: could not inspect the model\n" + err.strip(), file=sys.stderr)
+        sys.exit(1)
+    for ln in lines:
+        if ln.startswith("UMBRA_INSPECT"):
+            print(ln[len("UMBRA_INSPECT "):])
 
 
 def cmd_render(a):
@@ -679,47 +733,23 @@ def encode(fdir, out, fps, meta, a):
         sys.exit("umbra: ffmpeg failed\n" + r.stderr[-1500:])
 
 
-API_SOURCES = [("Scene - objects, people, lights, strokes", "scene.py", "Scene"), ("Scene - kit", "kit.py", "KitMixin"),
-               ("Scene - fx & graphics", "fx.py", "FxMixin"), ("Scene - words & overlay", "overlay.py", "OverlayMixin"),
-               ("Node (everything you add)", "node.py", "Node"), ("LightNode", "node.py", "LightNode"),
-               ("Person", "people.py", "Person"), ("Camera (s.cam)", "camera.py", "Camera"), ("Mesh builder", "geom.py", "Mesh")]
+from .apidoc import API_SOURCES                     # noqa: E402,F401  (kept importable from here)
 
 
-def api_text(query=None):
-    """Signatures + first docstring line of every public method, read straight from the source with ast."""
-    import ast
-    out = []
-    for title, fname, cls in API_SOURCES:
-        src = open(os.path.join(ROOT, "umbra", fname), encoding="utf-8").read()
-        tree = ast.parse(src)
-        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
-        rows = []
-        for fn in node.body:
-            if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_") or fn.name in ("bake", "setup", "state", "local", "matrix"):
-                continue
-            sig = ast.unparse(fn.args)
-            sig = sig[4:].lstrip(", ") if sig.startswith("self") else sig
-            doc = (ast.get_docstring(fn) or "").strip()
-            line = f"- `{fn.name}({sig})`" + (f"  \n  {' '.join(doc.split())}" if doc else "")
-            if query is None or query.lower() in line.lower():
-                rows.append(line)
-        if rows:
-            out.append(f"## {title}\n\n" + "\n".join(rows))
-    if query is None or "pose" in query.lower():
-        src = open(os.path.join(ROOT, "umbra", "people.py"), encoding="utf-8").read()
-        import re
-        names = re.findall(r'^    "([a-z_]+)": \{', src, flags=re.M)
-        out.append("## Poses\n\n" + " ".join(f"`{n}`" for n in names))
-    return "\n\n".join(out)
+def api_text(query=None, scene=None):
+    """Signatures and docstrings of every public method, and every name a scene can pass (colours, eases, looks,
+    poses, kinds, anchors...), read straight from the source with ast. See umbra/apidoc.py."""
+    from . import apidoc
+    return apidoc.text(query, scene)
 
 
 def cmd_api(a):
-    txt = api_text(a.query)
+    txt = api_text(a.query, getattr(a, "scene", None))
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    print(txt if txt else "no match")
+    print(txt)
 
 
 def cmd_doctor(a):
@@ -731,6 +761,161 @@ def cmd_doctor(a):
     print("python :", sys.version.split()[0])
     print("render : on the GPU - umbra's real-time renderer (-q preview, normal) and Blender's EEVEE (-q premium, ultra). "
           "No CUDA/OptiX setup needed.")
+
+
+MODEL_EXTS = (".glb", ".gltf", ".obj", ".fbx", ".stl")
+_VIEW_SCENE = '''"""Written by `python -m umbra view` to show one thing on its own. Safe to delete."""
+import importlib.util
+import os
+import sys
+sys.path.insert(0, {root!r})
+from umbra import *
+from umbra import view as _view
+
+EXTRA = {extra!r}
+
+
+def _load(path, name):
+    sys.path.insert(0, os.path.dirname(path))
+    spec = importlib.util.spec_from_file_location("umbra_view_" + os.path.splitext(os.path.basename(path))[0], path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, name):
+        raise NameError(f"view: {{path}} has no function {{name!r}}; it has: "
+                        + ", ".join(k for k, v in vars(mod).items() if callable(v) and not k.startswith("_") and getattr(v, "__module__", "") == spec.name))
+    return getattr(mod, name)
+
+
+def make(s):
+{body}
+
+
+class View(Scene):
+    duration = 6
+    check_clipping = False
+    check_zfight = False
+
+    def __init__(self, *a, **kw):
+        type(self).look = _view.fitted_look({look!r}, make)
+        super().__init__(*a, **kw)
+
+    def build(s):
+        _view.stage(s, make, title={title!r}, figure={figure!r})
+'''
+
+
+def _view_target(a):
+    """TARGET -> (kind, code for make(s), title, file stem). kind: model | function | prop."""
+    tg = a.target
+    if os.path.isfile(tg) and tg.lower().endswith(MODEL_EXTS):
+        path = os.path.abspath(tg)
+        fit = f", fit={a.fit!r}" if a.fit else ""
+        return "model", f"    return s.model({path!r}{fit}, **EXTRA)", os.path.basename(tg), _stem(tg)
+    if ":" in tg and tg.rsplit(":", 1)[0].lower().endswith(".py"):
+        path, name = tg.rsplit(":", 1)
+        if not os.path.isfile(path):
+            sys.exit(f"umbra: view: no such file {path}")
+        path = os.path.abspath(path)
+        code = (f"    fn = _load({path!r}, {name!r})\n"
+                f"    try:\n"
+                f"        return fn(s, **EXTRA)\n"
+                f"    except TypeError:\n"
+                f"        if hasattr(s, {name!r}):                      # a prop registered on the scene (@prop)\n"
+                f"            return getattr(s, {name!r})(**EXTRA)\n"
+                f"        raise")
+        return "function", code, f"{os.path.basename(path)}:{name}", name
+    if os.path.isfile(tg):
+        sys.exit(f"umbra: view: {tg} is not a model ({' '.join(MODEL_EXTS)}); for a prop function in a .py file use FILE.py:FUNCTION")
+    from . import apidoc
+    names = sorted({f.name for cls in (("kit.py", "KitMixin"), ("scene.py", "Scene"), ("fx.py", "FxMixin"))
+                    for f in apidoc._class(*cls).body if isinstance(f, apidoc.ast.FunctionDef) and not f.name.startswith("_")}
+                   - {"build", "add", "group", "log", "on_frame", "cut", "frames_for", "warn", "rebake", "project", "light", "path"})
+    if tg not in names:
+        import difflib
+        near = difflib.get_close_matches(tg, names, n=4, cutoff=0.5)
+        sys.exit(f"umbra: view: {tg!r} is not a model file, FILE.py:FUNCTION or a prop name"
+                 + (f" (did you mean {' or '.join(near)}?)" if near else "") + f". Props: {' '.join(names)}")
+    if a.fit:
+        print(f"note: --fit is for model files; {tg} takes its own size options (e.g. h=3 for a lamp or tree)")
+    return "prop", f"    return s.{tg}(**EXTRA)", f"s.{tg}()", tg
+
+
+def _literal(v):
+    import ast as _ast
+    try:
+        return _ast.literal_eval(v)
+    except (ValueError, SyntaxError):
+        return v
+
+
+def cmd_view(a):
+    """One thing on its own: six labelled views on one sheet, its size, anchors and parts."""
+    extra = {}
+    for kv in a.extra:
+        if "=" not in kv:
+            sys.exit(f"umbra: view: extra arguments are key=value (kind=van, h=3, color='#ff4136'), got {kv!r}")
+        k, _, v = kv.partition("=")
+        extra[k.strip()] = _literal(v.strip())
+    kind, body, title, stem = _view_target(a)
+    if extra:
+        title += " " + " ".join(f"{k}={v!r}" for k, v in extra.items())
+    d = _outdir(a)
+    tmp = os.path.join(d, ".frames")
+    os.makedirs(tmp, exist_ok=True)
+    scene = os.path.join(tmp, f"view_{stem}.py")
+    with open(scene, "w", encoding="utf-8") as fh:
+        fh.write(_VIEW_SCENE.format(root=ROOT, extra=extra, body=body, look=a.look_name, title=title, figure=not a.no_figure))
+    out = os.path.abspath(a.out or os.path.join(d, f"view_{stem}.jpg"))
+    t0 = time.time()
+    rc, lines, err = run_blender({"mode": "sheet", "scene": scene, "cls": "View", "times": [k + 0.5 for k in range(6)], "n": 6,
+                                  "range": None, "out": out, "cols": 3, "scale": a.scale, "engine": a.engine, "quality": a.quality,
+                                  "stamp": False, "tmp": os.path.join(tmp, f"view_{stem}_sheet")})
+    if rc != 0:
+        _fail(err)
+    info = next((json.loads(ln[len("UMBRA_VIEW "):]) for ln in lines if ln.startswith("UMBRA_VIEW ")), None)
+    print(out)
+    if info:
+        _print_view(info, kind)
+    print(f"({time.time() - t0:.0f}s)")
+
+
+def _print_view(v, kind):
+    lo, hi, sz = v["lo"], v["hi"], v["size"]
+    f = lambda p: "(" + ", ".join(f"{x:.2f}" for x in p) + ")"
+    print(f"size    {sz[0]:.2f} m wide (x)  {sz[1]:.2f} m deep (y)  {sz[2]:.2f} m high (z)   "
+          f"box x {lo[0]:.2f}..{hi[0]:.2f}  y {lo[1]:.2f}..{hi[1]:.2f}  z {lo[2]:.2f}..{hi[2]:.2f}  (grid {v['grid']:g} m"
+          + (", grey figure 1.75 m)" if v.get("figure") else ")"))
+    print(f"origin  {f(v['origin'])} - where at= puts it; the red arrow on the ground starts there and points +Y")
+    print("front   +Y. The FRONT tile is the side that faces +Y; RIGHT SIDE and TOP have +Y to the right.")
+    if v["anchors"]:
+        print("anchors " + "  ".join(f"{k} {f(p)}" for k, p in v["anchors"].items()) + "   (node.anchor('name'), local metres)")
+    if v["parts"]:
+        print("parts   " + " ".join(f"[{p!r}]" for p in v["parts"]))
+    if v["handles"]:
+        print("handles " + "  ".join(f".{k}" + ("()" if x == "()" else f" = {x}") for k, x in v["handles"].items()))
+    if v["objects"]:
+        print(f"meshes  {len(v['objects'])}{'+' if len(v['objects']) >= 40 else ''} imported: " + ", ".join(v["objects"][:12])
+              + (" ..." if len(v["objects"]) > 12 else ""))
+    if v.get("count", 1) > 1:
+        print(f"note    the function returned no Node: these are the {v['count']} things it added. Return one Node (a s.group()) to move it as one.")
+    hints = []
+    if sz[0] > 1.25 * sz[1] and sz[0] > 0.2:
+        if kind == "model":
+            hints.append("it is longer across X than along Y as shown here: if it has a nose it probably points along X. Say where "
+                         "the nose points IN THE FILE with forward='+x' or '-x' (in s.model, and here: view FILE forward=+x) - it is "
+                         "right when the nose follows the red arrow (+Y)")
+        else:
+            hints.append("it is longer across X than along Y: if it has a nose it probably faces +X or -X - build it turned 90 "
+                         "degrees (look at the FRONT and RIGHT SIDE tiles) so that it faces +Y like everything in umbra")
+    if lo[2] < -0.01:
+        hints.append(f"it reaches {-lo[2]:.2f} m below its origin: placed with at=(x, y) that part is under the floor")
+    elif lo[2] > 0.05 and kind != "prop":
+        hints.append(f"its lowest point is {lo[2]:.2f} m above its origin: placed with at=(x, y) it floats")
+    if kind == "model" and (sz[2] > 50 or max(sz) < 0.05):
+        hints.append("its size looks like the file's own units, not metres: pass fit=<height in m> to s.model (--fit here)")
+    for h in hints:
+        print("hint    " + h)
 
 
 def main(argv=None):
@@ -780,6 +965,7 @@ def main(argv=None):
     p = sub.add_parser("still", help="render single frames")
     common(p)
     p.add_argument("-t", type=float, action="append", help="time in seconds (repeatable)")
+    _cam_args(p)
     p.set_defaults(fn=cmd_still)
 
     p = sub.add_parser("sheet", help="contact sheet across the timeline (cheap visual check)")
@@ -789,6 +975,7 @@ def main(argv=None):
     p.add_argument("--cols", type=int, default=4)
     p.add_argument("--scale", type=float, default=0.25, help="tile scale vs full res (default 0.25 = 480x270)")
     p.add_argument("--range", type=float, nargs=2, metavar=("T0", "T1"))
+    _cam_args(p)
     p.set_defaults(fn=cmd_sheet)
 
     p = sub.add_parser("lint", help="build + preflight checks only (clipping, ground, lights) - no rendering, no GPU")
@@ -806,18 +993,45 @@ def main(argv=None):
     common(p)
     p.set_defaults(fn=cmd_blend)
 
+    p = sub.add_parser("inspect", help="what is inside a model file (.glb .gltf .obj .fbx .stl): size, parts, clips - no GPU")
+    p.add_argument("model", help="path to the model file")
+    p.set_defaults(fn=cmd_inspect)
+
     p = sub.add_parser("check", help="measure flicker in a rendered video")
     p.add_argument("video")
     p.set_defaults(fn=cmd_check)
 
-    p = sub.add_parser("api", help="print method signatures (optionally filtered): python -m umbra api trail")
-    p.add_argument("query", nargs="?", help="substring to search for")
+    p = sub.add_parser("api", help="signatures and every name you can pass (colours, eases, looks, poses, kinds, anchors...): "
+                                   "python -m umbra api trail")
+    p.add_argument("query", nargs="?", help="a word: exact names first, then names containing it, then where it is mentioned")
+    p.add_argument("--scene", help="also list the @prop functions in the .py files next to this scene")
     p.set_defaults(fn=cmd_api)
 
     p = sub.add_parser("doctor", help="check the toolchain")
     p.set_defaults(fn=cmd_doctor)
 
-    a = ap.parse_args(argv)
+    p = sub.add_parser("view", help="one thing on its own: front, side, back, top and two 3/4 views on one sheet, with its size, "
+                                    "anchors and parts (python -m umbra view car | model.glb | props.py:lantern)")
+    p.add_argument("target", help="a model file (.glb .gltf .obj .fbx .stl), a prop name (car, lamp, tree...), or FILE.py:FUNCTION "
+                                  "(a function that takes s and returns the Node it built)")
+    p.add_argument("extra", nargs="*", metavar="KEY=VALUE", help="arguments for the prop / function / s.model (kind=van h=3 ...)")
+    p.add_argument("--fit", type=float, metavar="M", help="model files: scale it to this height in metres (s.model(fit=M))")
+    p.add_argument("--look", dest="look_name", default="noir", choices=["noir", "clay", "blueprint", "dusk", "paper"],
+                   help="the look to show it in (default noir)")
+    p.add_argument("--no-figure", action="store_true", help="leave out the grey 1.75 m figure that stands beside it for scale")
+    p.add_argument("--scale", type=float, default=0.5, help="tile size vs 1920x1080 (default 0.5)")
+    p.add_argument("-q", "--quality", default=Q.DEFAULT, type=Q.name, metavar="{" + ",".join(Q.QUALITY) + "}")
+    p.add_argument("-e", "--engine", choices=["eevee", "live"], default=None)
+    p.add_argument("--gpu-backend", choices=["opengl", "vulkan"])
+    p.add_argument("-o", "--out", help="output image (default out/view_<name>.jpg)")
+    p.add_argument("--out-dir", help="output directory (default ./out)")
+    p.set_defaults(fn=cmd_view)
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for i in range(len(argv) - 1):                         # --cam -3,-8,2: a value that starts with a minus sign
+        if argv[i] in ("--cam", "--look") and argv[i + 1][:1] == "-" and argv[i + 1][1:2].isdigit() | (argv[i + 1][1:2] == "."):
+            argv[i], argv[i + 1] = argv[i] + "=" + argv[i + 1], None
+    a = ap.parse_args([x for x in argv if x is not None])
     global GPU_BACKEND, _QUALITY
     if hasattr(a, "jobs"):
         a.jobs_given = a.jobs is not None

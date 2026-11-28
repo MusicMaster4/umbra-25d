@@ -58,8 +58,17 @@ class Mesh:
         return self
 
     def bounds(self):
+        """(lo, hi): the corners of the box around everything added so far, in this Mesh's own coordinates
+        (two numpy arrays (x, y, z)). An empty Mesh gives two zero vectors."""
+        if not self.v:
+            return np.zeros(3), np.zeros(3)
         v = np.concatenate(self.v)
         return v.min(axis=0), v.max(axis=0)
+
+    def size(self):
+        """(x, y, z) extent of everything added so far, in metres (0, 0, 0 for an empty Mesh)."""
+        lo, hi = self.bounds()
+        return tuple(float(x) for x in hi - lo)
 
     # ------------------------------------------------------------------ primitives
     def box(self, size=(1, 1, 1), at=(0, 0, 0), rot=(0, 0, 0), bottom=False, taper=1.0, bevel=0.0, **kw):
@@ -67,6 +76,8 @@ class Mesh:
         bevel = chamfer width in metres on every edge (upholstery, machined parts; gives soft double edges when outlined)."""
         if isinstance(size, (int, float)):
             size = (size,) * 3
+        elif len(size) != 3:
+            raise ValueError(f"box(size={tuple(size)!r}): size is one number (a cube) or (x, y, z) full widths in metres")
         x, y, z = size[0] / 2, size[1] / 2, size[2] / 2
         if bevel > 0:
             b = min(bevel, x * 0.45, y * 0.45, z * 0.45)
@@ -131,6 +142,7 @@ class Mesh:
         return self._add(verts, faces, at, rot, **kw)
 
     def cone(self, r=0.5, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), seg=24, **kw):
+        """Cone standing on `at` (base centre), point toward +Z."""
         return self.cyl(r, h, at, rot, seg, r2=0.0, **kw)
 
     def sphere(self, r=0.5, at=(0, 0, 0), rot=(0, 0, 0), seg=20, rings=None, scale=1.0, **kw):
@@ -323,6 +335,289 @@ class Mesh:
         step, at = v3(step), v3(at)
         for i in range(count):
             self.add(part, at=at + step * i)
+        return self
+
+    # ------------------------------------------------------------------ more primitives (for props the kit lacks)
+    def poly(self, verts, faces, at=(0, 0, 0), rot=(0, 0, 0), smooth=False, **kw):
+        """Raw polygons, placed at `at`: verts = [(x, y, z), ...], faces = [(i, j, k, ...), ...] (indices into verts,
+        counter-clockwise seen from outside). Closed shells are re-wound outward on build, so winding mistakes there
+        are forgiven; an open sheet keeps the winding you give it. Takes paint= / emit= like every primitive."""
+        return self._add(verts, faces, at, rot, smooth=smooth, **kw)
+
+    def torus(self, r=0.5, minor=0.05, at=(0, 0, 0), rot=(0, 0, 0), arc=360.0, start=0.0, seg=None, sides=12, **kw):
+        """Ring CENTRED on `at`, lying in the XY plane around +Z: `r` = radius of the centre line, `minor` = radius of
+        the tube. arc < 360 makes a closed-off bend (a pipe elbow) from angle `start` (0 = +X) counter-clockwise.
+        Wheels' tyres, hoops, rings, handles, elbows; stand it up with rot=(90, 0, 0)."""
+        arc = max(min(float(arc), 360.0), 1.0)
+        full = arc >= 359.999
+        seg = seg or max(8, int(round(48 * arc / 360.0)))
+        n = seg if full else seg + 1
+        verts, faces = [], []
+        for i in range(n):
+            a = math.radians(start + arc * i / seg)
+            c, s_ = math.cos(a), math.sin(a)
+            for j in range(sides):
+                b = 2 * math.pi * j / sides
+                rr = r + minor * math.cos(b)
+                verts.append((rr * c, rr * s_, minor * math.sin(b)))
+        for i in range(seg):
+            i2 = (i + 1) % n
+            for j in range(sides):
+                k = (j + 1) % sides
+                faces.append((i * sides + j, i2 * sides + j, i2 * sides + k, i * sides + k))
+        if not full:                                         # caps on the two cut ends
+            faces.append(tuple(range(sides)))
+            faces.append(tuple((n - 1) * sides + j for j in reversed(range(sides))))
+        return self._add(verts, faces, at, rot, **kw)
+
+    def arc(self, r=1.0, angle=90.0, width=0.2, h=0.05, at=(0, 0, 0), rot=(0, 0, 0), start=0.0, seg=None, **kw):
+        """Flat curved band with its BASE on `at` (the centre of the circle), rising +Z by h: centre-line radius `r`,
+        radial `width`, from angle `start` (0 = +X) counter-clockwise through `angle` degrees. width >= 2 r gives a
+        pie slice; angle=360 a flat ring (washer, track, dial). Curved kerbs, rails, gauge faces, arches (stood up)."""
+        angle = max(min(float(angle), 360.0), 0.5)
+        r0, r1 = max(r - width / 2.0, 0.0), r + width / 2.0
+        seg = seg or max(6, int(round(64 * angle / 360.0)))
+        if angle >= 359.999:
+            outer = [(r1 * math.cos(2 * math.pi * i / seg), r1 * math.sin(2 * math.pi * i / seg)) for i in range(seg)]
+            if r0 < 1e-6:
+                return self.extrude(outer, h, at, rot, **kw)
+            inner = [(r0 * math.cos(2 * math.pi * i / seg), r0 * math.sin(2 * math.pi * i / seg)) for i in range(seg)]
+            return self.extrude(outer, h, at, rot, holes=[inner[::-1]], **kw)
+        ang = [math.radians(start + angle * i / seg) for i in range(seg + 1)]
+        pts = [(r1 * math.cos(a), r1 * math.sin(a)) for a in ang]
+        if r0 < 1e-6:
+            pts.append((0.0, 0.0))
+        else:
+            pts += [(r0 * math.cos(a), r0 * math.sin(a)) for a in reversed(ang)]
+        return self.extrude(pts, h, at, rot, **kw)
+
+    def prism(self, pts, length=1.0, at=(0, 0, 0), rot=(0, 0, 0), axis="x", **kw):
+        """A 2D profile pushed straight along `axis`, CENTRED on `at` along that axis: axis="x" takes pts as (y, z),
+        "y" as (x, z), "z" as (x, y). Any polygon (concave ok): I-beams, rails, gutters, roof ridges, ramps, steps."""
+        sub = Mesh().extrude(pts, length, at=(0, 0, -length / 2.0), smooth=kw.pop("smooth", False))
+        v = np.concatenate(sub.v)
+        if axis == "x":
+            v = v[:, [2, 0, 1]]                              # (u, v, w) -> (w, u, v): a rotation, winding kept
+            faces = sub.f
+        elif axis == "y":
+            v = v[:, [0, 2, 1]]                              # (u, v, w) -> (u, w, v): a mirror, winding reversed
+            faces = [f[::-1] for f in sub.f]
+        elif axis == "z":
+            faces = sub.f
+        else:
+            raise ValueError("prism axis: 'x', 'y' or 'z'")
+        return self._add(v, faces, at, rot, smooth=False, **kw)
+
+    def wedge(self, size=(1, 1, 1), at=(0, 0, 0), rot=(0, 0, 0), **kw):
+        """Ramp with its BASE on `at` (centred in x and y): size = (width x, depth y, height z); the slope rises toward
+        +Y (low edge at -Y on the ground, the tall face at +Y). Ramps, loading wedges, door stops, roof halves."""
+        if isinstance(size, (int, float)):
+            size = (size,) * 3
+        x, y, z = size[0] / 2.0, size[1] / 2.0, float(size[2])
+        verts = [(-x, -y, 0), (x, -y, 0), (x, y, 0), (-x, y, 0), (-x, y, z), (x, y, z)]
+        faces = [(0, 3, 2, 1), (3, 4, 5, 2), (0, 1, 5, 4), (0, 4, 3), (1, 2, 5)]
+        return self._add(verts, faces, at, rot, smooth=False, **kw)
+
+    def frame(self, size=(1.0, 1.0), bar=0.06, depth=None, at=(0, 0, 0), rot=(0, 0, 0), bottom=True, **kw):
+        """Hollow rectangle standing upright in the XZ plane with its BOTTOM centre on `at`: size = (outer width,
+        outer height), `bar` = width of the sides, `depth` = thickness along Y (default = bar). bottom=False leaves
+        the bottom bar out: a gantry, goal, door frame or arch. Window and picture frames, portal cranes."""
+        w, hh = (size, size) if isinstance(size, (int, float)) else size
+        d = bar if depth is None else depth
+        x, b = w / 2.0, min(bar, w / 2.0 - 1e-3, hh / 2.0 - 1e-3)
+        if bottom:
+            outer = [(-x, 0), (x, 0), (x, hh), (-x, hh)]
+            hole = [(-x + b, b), (-x + b, hh - b), (x - b, hh - b), (x - b, b)]
+            sub = Mesh().extrude(outer, d, holes=[hole])
+        else:
+            sub = Mesh().extrude([(-x, 0), (-x + b, 0), (-x + b, hh - b), (x - b, hh - b), (x - b, 0), (x, 0), (x, hh), (-x, hh)], d)
+        return self._place(sub, at, rot, (90, 0, 0), (0, d / 2.0, 0), **kw)
+
+    def truss(self, a=(0, 0, 0), b=(0, 0, 3), width=0.5, bays=None, section="square", chord=None, lace=None,
+              pattern="zigzag", rungs=True, up=None, at=(0, 0, 0), rot=(0, 0, 0), seg=8, **kw):
+        """Lattice beam whose centre line runs from `a` to `b` (both relative to `at`): chords along it plus lacing.
+        section: "square" (4 chords, a crane mast), "triangle" (3 chords, apex toward `up`: a crane jib) or "flat"
+        (2 chords one above the other: a girder, a ladder laid on edge). width = section size; bays = panels along it
+        (default: about square panels); chord / lace = tube radii (default 4.5 % and 2.5 % of width); pattern =
+        "zigzag" (Warren) | "x" (cross-braced) | "none"; rungs = struts across at every panel joint. up = which way the
+        section's top faces (default +Z, or +Y for an upright beam). Masts, jibs, pylons, bridges, gantries, towers.
+        Where the chords are (tube CENTRES, so the outside is one chord radius further out): "square" at +-width/2
+        both ways from the centre line; "triangle" two at -0.29 width and the apex at +0.58 width along `up`, +-width/2
+        across; "flat" at +-width/2 along `up`. The beam ends exactly at `a` and `b`: what sits on it or hangs under
+        it must reach those tubes (a top plate at b, a trolley at -0.29 width - chord radius under a triangle jib)."""
+        a, b = v3(a), v3(b)
+        d = b - a
+        L = float(np.linalg.norm(d))
+        if L < 1e-6:
+            return self
+        d = d / L
+        upv = np.array([0, 0, 1.0]) if up is None else norm(v3(up))
+        if abs(float(np.dot(upv, d))) > 0.9:
+            upv = np.array([0, 1.0, 0]) if up is None or abs(d[1]) < 0.9 else np.array([1.0, 0, 0])
+        sv = norm(np.cross(d, upv))
+        vv = np.cross(sv, d)
+        w = float(width)
+        if section == "square":
+            cs = [(-w / 2, -w / 2), (w / 2, -w / 2), (w / 2, w / 2), (-w / 2, w / 2)]
+            sides = [(0, 1), (1, 2), (2, 3), (3, 0)]
+        elif section == "triangle":
+            hgt = w * math.sqrt(3) / 2
+            cs = [(-w / 2, -hgt / 3), (w / 2, -hgt / 3), (0.0, 2 * hgt / 3)]
+            sides = [(0, 1), (1, 2), (2, 0)]
+        elif section == "flat":
+            cs = [(0.0, -w / 2), (0.0, w / 2)]
+            sides = [(0, 1)]
+        else:
+            raise ValueError("truss section: 'square', 'triangle' or 'flat'")
+        n = int(bays) if bays else max(1, int(round(L / max(w, 1e-6))))
+        rc = 0.045 * w if chord is None else float(chord)
+        rl = 0.025 * w if lace is None else float(lace)
+        pk = {k: kw[k] for k in ("paint", "emit") if k in kw}
+        sub = Mesh()
+
+        def P(i, k):                                         # corner k at panel joint i
+            u = L * i / n
+            return a + d * u + sv * cs[k][0] + vv * cs[k][1]
+        ls = max(5, seg - 2)
+        for k in range(len(cs)):
+            sub.tube([P(0, k), P(n, k)], r=rc, seg=seg, **pk)
+        for i in range(n + 1):
+            if rungs:
+                for p, q in sides:
+                    sub.tube([P(i, p), P(i, q)], r=rl, seg=ls, **pk)
+            if i == n:
+                continue
+            for j, (p, q) in enumerate(sides):
+                if pattern == "x":
+                    sub.tube([P(i, p), P(i + 1, q)], r=rl * 0.8, seg=ls, **pk)
+                    sub.tube([P(i, q), P(i + 1, p)], r=rl * 0.8, seg=ls, **pk)
+                elif pattern == "zigzag":
+                    s0, s1 = (p, q) if (i + j) % 2 == 0 else (q, p)
+                    sub.tube([P(i, s0), P(i + 1, s1)], r=rl * 0.8, seg=ls, **pk)
+                elif pattern != "none":
+                    raise ValueError("truss pattern: 'zigzag', 'x' or 'none'")
+        return self._place(sub, at, rot)
+
+    def wheel(self, r=0.3, width=0.2, hub=0.45, axis="x", at=(0, 0, 0), rot=(0, 0, 0), seg=24, bolts=5, spokes=0,
+              hub_paint=None, **kw):
+        """Tyre + hub CENTRED on `at` (the middle of the axle), axle along `axis`: "x" (default) for a wheel that rolls
+        along +Y - the way every vehicle faces. hub = hub radius as a fraction of r (0 = none); bolts = studs on both
+        hub faces (they show the wheel turning); spokes = bars from hub to rim instead of a solid web (cart, bicycle);
+        hub_paint colours the web, hub, bolts and spokes (the tyre keeps the node colour / paint=). To make it turn: give each wheel its own node, at the axle, parented
+        to the vehicle - s.add(Mesh().wheel(.3, .2), at=(x, y, .3), parent=cart).roll(.3) - and it rolls by itself."""
+        w = float(width)
+        k = min(0.22 * w, 0.18 * r)
+        ri = r * (0.66 if spokes else 0.6)
+        pk = {kk: kw[kk] for kk in ("paint", "emit") if kk in kw}
+        hk = dict(pk, paint=hub_paint) if hub_paint is not None else pk
+        sub = Mesh()
+        sub._revolve([(ri, -w / 2), (r - k, -w / 2), (r - k * 0.3, -w / 2 + k * 0.3), (r, -w / 2 + k), (r, w / 2 - k),
+                      (r - k * 0.3, w / 2 - k * 0.3), (r - k, w / 2), (ri, w / 2)], seg, **pk)       # the tyre: a closed ring
+        rh = r * hub if hub else 0.0
+        if not spokes:
+            sub.cyl(ri * 1.02, w * 0.5, seg=seg, centered=True, **hk)                               # recessed web
+        if rh > 1e-4:
+            sub.cyl(rh, w * 1.1, seg=max(10, seg // 2), centered=True, **hk)                        # hub, proud of the tyre
+            for i in range(int(spokes)):
+                a = 2 * math.pi * i / int(spokes)
+                ca, sa = math.cos(a), math.sin(a)
+                sub.tube([(rh * 0.8 * ca, rh * 0.8 * sa, 0), (ri * 1.03 * ca, ri * 1.03 * sa, 0)], r=min(w * 0.14, r * 0.045), seg=6, **hk)
+            for i in range(int(bolts)):
+                a = 2 * math.pi * (i + 0.5) / int(bolts)
+                for z0 in (w * 0.5, -w * 0.6):
+                    sub.cyl(rh * 0.13, w * 0.1, at=(rh * 0.6 * math.cos(a), rh * 0.6 * math.sin(a), z0), seg=6, **hk)
+        ax = {"x": (0, 90, 0), "y": (-90, 0, 0), "z": (0, 0, 0)}
+        if axis not in ax:
+            raise ValueError("wheel axis: 'x', 'y' or 'z'")
+        return self._place(sub, at, rot, ax[axis])
+
+    def pipe(self, points, r=0.05, bend=None, at=(0, 0, 0), rot=(0, 0, 0), seg=12, **kw):
+        """Round pipe through 3D points (relative to `at`) with ROUNDED corners of radius `bend` (default 2 r): plumbing,
+        handrails, roll cages, exhausts, bent bars. (For a smooth curve through the points use tube().)"""
+        pts = [v3(p) for p in points]
+        if len(pts) < 2:
+            return self
+        bend = 2.0 * r if bend is None else float(bend)
+        out = [pts[0]]
+        for i in range(1, len(pts) - 1):
+            p0, p, p1 = pts[i - 1], pts[i], pts[i + 1]
+            e0, e1 = norm(p0 - p), norm(p1 - p)
+            cosang = float(np.clip(np.dot(e0, e1), -1, 1))
+            half = math.acos(cosang) / 2
+            if half < 1e-3 or half > math.pi / 2 - 1e-3 or bend <= 0:
+                out.append(p)
+                continue
+            cut = min(bend / math.tan(half), 0.49 * float(np.linalg.norm(p0 - p)), 0.49 * float(np.linalg.norm(p1 - p)))
+            q0, q1 = p + e0 * cut, p + e1 * cut
+            steps = max(3, int(round((math.pi - 2 * half) / math.radians(12))))
+            for k in range(steps + 1):                       # quadratic Bezier q0 -> corner -> q1 (a smooth bend)
+                u = k / steps
+                out.append((1 - u) ** 2 * q0 + 2 * (1 - u) * u * p + u * u * q1)
+        out.append(pts[-1])
+        return self.tube(out, r=r, seg=seg, at=at, rot=rot, **kw)
+
+    def mirror(self, axis="x", at=0.0):
+        """Add the mirror image of everything added so far, reflected across the plane axis = `at` (default x = 0):
+        build one side of a symmetric thing, then mirror it. Faces are re-wound so the copy points outward too."""
+        i = "xyz".index(axis)
+        if not self.v:
+            return self
+        verts = np.concatenate(self.v).copy()
+        verts[:, i] = 2.0 * float(at) - verts[:, i]
+        base = self.nv
+        self.v.append(verts)
+        self.nv += len(verts)
+        for f, p, e, s in list(zip(self.f, self.fpaint, self.femit, self.fsmooth)):
+            self.f.append(tuple(base + j for j in reversed(f)))
+            self.fpaint.append(p); self.femit.append(e); self.fsmooth.append(s)
+        return self
+
+    def radial(self, part, n=6, r=0.0, axis="z", at=(0, 0, 0), start=0.0):
+        """n copies of the Mesh `part` spaced evenly around `axis` through `at`, each pushed out by `r` first (along +X
+        for axis z, +Y for axis x, +Z for axis y) and turned with its slot: spokes, bolts, blades, fins, chairs round
+        a table, columns round a dome."""
+        i = "xyz".index(axis)
+        off = np.zeros(3)
+        off[(i + 1) % 3] = float(r)
+        shifted = Mesh().add(part, at=off) if r else part
+        for k in range(int(n)):
+            ang = start + 360.0 * k / int(n)
+            rr = [0.0, 0.0, 0.0]
+            rr[i] = ang
+            self.add(shifted, at=at, rot=tuple(rr))
+        return self
+
+    def _revolve(self, loop, seg=24, **kw):
+        """Closed ring: revolve a CLOSED profile loop [(radius, z), ...] (no repeated last point) around Z."""
+        m = len(loop)
+        verts, faces = [], []
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            c, s_ = math.cos(a), math.sin(a)
+            for rr, z in loop:
+                verts.append((rr * c, rr * s_, z))
+        for i in range(seg):
+            i2 = (i + 1) % seg
+            for j in range(m):
+                k = (j + 1) % m
+                faces.append((i * m + j, i2 * m + j, i2 * m + k, i * m + k))
+        return self._add(verts, faces, **kw)
+
+    def _place(self, sub, at, rot, pre_rot=(0, 0, 0), pre_at=(0, 0, 0), **kw):
+        """Merge `sub` turned by pre_rot about its origin, shifted by pre_at, then placed at at / rot;
+        paint / emit given here colour all of it (faces that carry their own paint keep it)."""
+        v = np.concatenate(sub.v) if sub.v else np.zeros((0, 3))
+        v = apply(trs(at, rot), apply(trs(pre_at, pre_rot), v))
+        base = self.nv
+        self.v.append(v)
+        self.nv += len(v)
+        p = lin(kw["paint"]) if kw.get("paint") is not None else None
+        e = float(kw["emit"]) if "emit" in kw else None
+        for f, fp, fe, fs in zip(sub.f, sub.fpaint, sub.femit, sub.fsmooth):
+            self.f.append(tuple(base + j for j in f))
+            self.fpaint.append(fp if p is None or fp[3] > 0 else p)
+            self.femit.append(fe if e is None else e)
+            self.fsmooth.append(fs)
         return self
 
     # ------------------------------------------------------------------ output
@@ -552,3 +847,12 @@ def extrude(pts, h=1.0, **kw): return Mesh().extrude(pts, h, **kw)
 def lathe(profile, **kw): return Mesh().lathe(profile, **kw)
 def tube(path, r=0.02, **kw): return Mesh().tube(path, r, **kw)
 def terrain(size=(40, 40), **kw): return Mesh().terrain(size, **kw)
+def poly(verts, faces, **kw): return Mesh().poly(verts, faces, **kw)
+def torus(r=0.5, minor=0.05, **kw): return Mesh().torus(r, minor, **kw)
+def arc(r=1.0, angle=90.0, **kw): return Mesh().arc(r, angle, **kw)
+def prism(pts, length=1.0, **kw): return Mesh().prism(pts, length, **kw)
+def wedge(size=(1, 1, 1), **kw): return Mesh().wedge(size, **kw)
+def frame(size=(1.0, 1.0), bar=0.06, **kw): return Mesh().frame(size, bar, **kw)
+def truss(a=(0, 0, 0), b=(0, 0, 3), width=0.5, **kw): return Mesh().truss(a, b, width, **kw)
+def wheel(r=0.3, width=0.2, **kw): return Mesh().wheel(r, width, **kw)
+def pipe(points, r=0.05, **kw): return Mesh().pipe(points, r, **kw)

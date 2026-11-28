@@ -34,13 +34,24 @@ def srgb(c):
         h = h[1:]
         if len(h) == 3:
             h = "".join(ch * 2 for ch in h)
-        vals = [int(h[i:i + 2], 16) / 255 for i in range(0, len(h), 2)]
+        try:
+            if len(h) not in (6, 8):
+                raise ValueError
+            vals = [int(h[i:i + 2], 16) / 255 for i in range(0, len(h), 2)]
+        except ValueError:
+            raise ValueError(f"colour {c!r} is not a hex colour: use '#rgb', '#rrggbb' or '#rrggbbaa' (0-9, a-f), "
+                             f"or a name: {', '.join(sorted(PALETTE))}") from None
         if len(vals) == 3:
             vals.append(1.0)
         return tuple(vals)
-    c = tuple(float(v) for v in c)
+    try:
+        c = tuple(float(v) for v in c)
+    except (TypeError, ValueError):
+        raise TypeError(f"colour {c!r}: use a hex string ('#ff4136'), a name ('red') or (r, g, b[, a]) from 0 to 1") from None
     if len(c) == 3:
         c = c + (1.0,)
+    if len(c) != 4:
+        raise ValueError(f"colour {c!r}: (r, g, b) or (r, g, b, a), each 0-1 - this has {len(c)} numbers")
     return c
 
 

@@ -264,6 +264,10 @@ class Static:
                 top = np.argsort(-W, axis=1)[:, :4]
                 tw = np.take_along_axis(W, top, axis=1)
                 tw = tw / np.maximum(tw.sum(axis=1, keepdims=True), 1e-9)
+                if top.shape[1] < 4:                     # a rig with fewer than three bones: pad with weightless influences
+                    k = 4 - top.shape[1]
+                    top = np.concatenate([top, np.repeat(top[:, :1], k, axis=1)], axis=1)
+                    tw = np.concatenate([tw, np.zeros((len(tw), k))], axis=1)
                 v = np.concatenate([v, (top + nb).astype(np.float32)[A["vi"]], tw.astype(np.float32)[A["vi"]]], axis=1)
                 self.bones.append((o, nb, len(bones), arm))
                 nb += len(bones)

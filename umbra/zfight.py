@@ -228,16 +228,26 @@ def _thickness(node, m, n):
 
 
 def find(scene, nodes, times, ground=None):
-    """[(area m2, node a, node b, world point, t0, t1)] for every pair of nodes (or one node with itself) that shares a
-    surface and would show it. Static things are tested once; a thing that moves is tested in each pose it rests in
+    """[(area m2, node a, node b, world point, t0, t1, local point)] for every pair of nodes (or one node with itself)
+    that shares a surface and would show it (local point: for one node with itself, the world point in that node's
+    own coordinates - the numbers its Mesh calls were given; else None). Static things are tested once; a thing that moves is tested in each pose it rests in
     (the same matrix at two samples in a row). ground = height of the stage floor, if there is one."""
     looks = {id(n): _appearance(n) for n in nodes}
     found = {}
 
+    def chain(n):
+        out = []
+        while n is not None:
+            out.append(n)
+            n = n.parent
+        return out
+    said = {id(n): (frozenset(id(a) for a in chain(n)), frozenset(x for a in chain(n) for x in getattr(a, "_allowed", ())))
+            for n in nodes}                                        # (ids of n and above it, what they allow())
+
     def judge(A, i, B, j, t0, t1):
         a, b = A.node[i], B.node[j]
-        if a is not b and (id(b) in getattr(a, "_allowed", ()) or id(a) in getattr(b, "_allowed", ())):
-            return
+        if a is not b and (not said[id(a)][1].isdisjoint(said[id(b)][0]) or not said[id(b)][1].isdisjoint(said[id(a)][0])):
+            return                                                 # (allow() on a group covers what is under it)
         fa, fb = _polys(a)[4][A.face[i]], _polys(b)[4][B.face[j]]
         if a is b:
             if fa == fb:                                           # two parts of one mesh that look the same
@@ -258,11 +268,14 @@ def find(scene, nodes, times, ground=None):
         if A.s[i] == B.s[j] and any(buried(X, c, A, i) for X in {id(A): A, id(B): B, id(S): S}.values()):
             return
         k = (id(a), id(b)) if id(a) <= id(b) else (id(b), id(a))
-        e = found.setdefault(k, [0.0, a, b, c, t0, t1, 0.0])
+        e = found.setdefault(k, [0.0, a, b, c, t0, t1, 0.0, None])
         e[0] += ar
         e[4], e[5] = min(e[4], t0), max(e[5], t1)
         if ar > e[6]:
             e[6], e[3] = ar, c
+            if a is b:                                             # where that is in the mesh's own coordinates
+                mi = np.linalg.inv(A.mats[id(a)])
+                e[7] = mi[:3, :3] @ np.asarray(c, dtype=float) + mi[:3, 3]
 
     def buried(X, c, A, i):
         """Is there a face of a solid in table X, in this plane and facing the other way, over world point c?"""
@@ -330,4 +343,4 @@ def find(scene, nodes, times, ground=None):
                 if h is not None:
                     for i, j in _pairs(M, g, O, h, False):
                         judge(M, i, O, j, max(t0, u0), min(t1, u1))
-    return sorted(([e[0], e[1], e[2], e[3], e[4], e[5]] for e in found.values() if e[0] >= MIN_OVERLAP), key=lambda e: -e[0])
+    return sorted(([e[0], e[1], e[2], e[3], e[4], e[5], e[7]] for e in found.values() if e[0] >= MIN_OVERLAP), key=lambda e: -e[0])

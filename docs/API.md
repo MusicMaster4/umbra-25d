@@ -3,21 +3,28 @@
 - `build()`
 - `add(mesh, at=None, rot=None, scale=None, color=None, mat=None, name=None, parent=None, shadow=None, glow=None, ink=None, alpha=None, solid=None)`  
   Add a Mesh builder (or bpy mesh) as one object. Returns a Node. mat: clay (default, lit) | satin | gloss | metal | glass | flat (unlit, glows) | fill (unlit) | water.
-- `group(*args, at=None, rot=None, parent=None, name='group')`  
-  Empty parent to move/rotate/fade several nodes together: s.group(at=(x, y, z)) or s.group("name", at=...). Children given `parent=group` use coordinates relative to it - handy as a pivot / hinge.
+- `group(*args, at=None, rot=None, parent=None, name='group', tint=False)`  
+  Empty parent to move/rotate/fade several nodes together: s.group(at=(x, y, z)) or s.group("name", at=...). Children given `parent=group` use coordinates relative to it - handy as a pivot / hinge. Moving, turning, scaling, opacity / fade / hide / show of the group always reach everything under it. tint=True makes the group colourable as one thing too: g.color(c) and g.glow(v) then reach every mesh under it that exists at that moment (not lights, not people, not parts created with inherit_color = False; per-face paint= stays). Use it for your own props, so prop(...).color(RED) works like it does on a kit prop.
+- `cable(a, b, r=0.01, sag=0.0, color=None, mat=None, segments=None, seg=8, name='cable', solid=None, glow=None, ink=None)`  
+  A rope, rod or cable that stays stretched from `a` to `b` for the whole film. a / b: a point, a Node, an anchor (node.anchor("name") / node.anchor((x, y, z))) or a function t -> (x, y, z), so each end rides on whatever it is tied to (a crane trolley and its hook, a winch and a cart, a tow bar, a piston between two arms). r = radius in metres. sag > 0 hangs it as a curve that dips that many metres at mid-span (`segments` straight pieces, default 10); 0 = taut and straight. Returns a Node (with sag: a tint group with the pieces in .parts) with .length(t) = the straight distance between the ends - handy to drive a winch drum with drum.roll(r, by=cable.length). Do not parent it. solid=None: a rope / cable thinner than 6 cm (r < 0.03) is not an obstacle for the clipping check, a thicker rod is (solid=True / False to decide); either way it may touch what it is tied to (allow()).
 - `box(size=(1, 1, 1), at=None, bottom=True, **kw)`  
   Box sitting on `at` (bottom=True) or centred on it.
-- `cyl(r=0.5, h=1.0, at=None, seg=24, r2=None, **kw)`
+- `cyl(r=0.5, h=1.0, at=None, seg=24, r2=None, **kw)`  
+  Cylinder standing on `at`, along +Z. r2 = top radius (0 = a cone). **kw: add()'s options (rot, color, mat, parent...).
 - `sphere(r=0.5, at=None, seg=40, **kw)`  
   Sphere CENTRED on `at` (lift it by r to rest on the ground). seg = smoothness of the outline.
-- `plane(size=(1, 1), at=None, **kw)`
-- `extrude(pts, h=1.0, at=None, **kw)`
-- `lathe(profile, at=None, seg=24, **kw)`
-- `rock(r=0.5, at=None, seed=0, jitter=0.25, **kw)`
-- `model(path, at=None, rot=None, scale=None, color=None, mat=None, name=None, fit=None)`  
-  Import a .glb/.gltf/.obj/.fbx/.stl and restyle it with an umbra material (fit = target height in m).
+- `plane(size=(1, 1), at=None, **kw)`  
+  Flat rectangle (x, y) lying on the ground, centred on `at`.
+- `extrude(pts, h=1.0, at=None, **kw)`  
+  A 2D outline [(x, y), ...] pushed up `h` metres from `at` (floor plans, signs, brackets).
+- `lathe(profile, at=None, seg=24, **kw)`  
+  A profile [(radius, z), ...] spun about +Z, base on `at` (vases, columns, domes, bottles).
+- `rock(r=0.5, at=None, seed=0, jitter=0.25, **kw)`  
+  Irregular boulder of radius r CENTRED on `at` (seed changes the shape).
+- `model(path, at=None, rot=None, scale=None, color=None, mat=None, name=None, fit=None, fit_axis='z', ground=False, forward='+y', paint=None, parent=None, solid=None, glow=None, alpha=None, shadow=None, ink=None)`  
+  Import a .glb/.gltf/.obj/.fbx/.stl, restyled as an umbra thing. Returns a Model Node (a group: everything a Node does works on the whole model) whose `parts` are the file's objects (m.part("Wheels"), m["Wheel*"]). Run `python -m umbra inspect file.glb` first to see sizes, parts and clips. fit = size in metres along fit_axis ("z" height, "x", "y", "max"); scale = a plain factor (not both). forward = where the model's nose points in the file ("+y" | "-y" | "+x" | "-x"): it is turned to face +Y. ground=True: its lowest point and footprint centre go on `at` (False: the file's origin goes on `at`). paint: None = one colour | "tones" = the file's light and dark as shades of `color` | "keep" = the file's colours. m.play(clip, t, dur, loop, speed, fade) plays the file's animation; m.clips, m.size, anchors base center top front rear left right. A relative path is tried from the current folder, then from the scene file's folder.
 - `person(at=(0, 0), face=None, color=None, pose='stand', height=None, build='man', hair='short', hat=None, outfit=None, mat='flat', light=None, idle=1.0, heading=0.0, name='person', parent=None)`  
-  Posable silhouette figure. See umbra/people.py (POSES) and AGENTS.md. build: man woman slim heavy child | hair: short long bob bun pony curly afro spiky mohawk bald hat: tophat fedora cap helmet beanie hood crown chef | outfit: dress skirt gown robe coat backpack light: colour-spill power in watts (None = look default, 0 = off).
+  Posable silhouette figure (AGENTS.md, People). Names: `python -m umbra api pose` (or walk, act, hat). build: man woman slim heavy child | hair: short long bob bun pony curly afro spiky mohawk bald hat: tophat fedora cap helmet beanie hood crown chef | outfit: dress skirt gown robe coat backpack light: colour-spill power in watts (None = look default, 0 = off).
 - `figure(at=(0, 0), pose='stand', color=None, height=1.75, heading=0.0, mat='flat', name='figure', **style)`  
   Frozen one-mesh figure (statue, background extra). style: build, hair, hat, outfit + joint overrides.
 - `crowd(n=30, area=((-5, -5), (5, 5)), color='#6e6e6e', face=None, poses=('stand', 'relaxed', 'arms_crossed', 'hands_hips', 'talk'), height=(1.6, 1.85), mat='fill', avoid=0.55, name='crowd', seed=None, z=0.0, parent=None)`  
@@ -40,26 +47,36 @@
 - `rebake(frames)`  
   Bake another set of frames on a scene that is already built and finalised (Capture bakes only).
 
-## Scene - kit
+## Scene - kit  (**kw = add()'s options: color mat parent name solid glow alpha shadow ink)
 
-- `chair(at=(0, 0), rot=0, seat=0.46, **kw)`
-- `stool(at=(0, 0), h=0.72, **kw)`
+- `chair(at=(0, 0), rot=0, seat=0.46, **kw)`  
+  Four-legged chair facing +Y (its back is on the -Y side); `seat` = seat height. Sit someone: put the person at the same `at` and heading and call p.sit(seat=chair.seat).
+- `stool(at=(0, 0), h=0.72, **kw)`  
+  Round bar stool, seat `h` metres up (.seat).
 - `table(at=(0, 0), size=(1.2, 0.8), h=0.75, rot=0, round=False, cloth=False, **kw)`  
   Rectangular (size=(w, d)) or round (size=diameter) table. cloth=True drapes a skirt to the floor.
-- `desk(at=(0, 0), size=(1.5, 0.7), h=0.74, rot=0, monitor=True, **kw)`
-- `sofa(at=(0, 0), w=1.9, rot=0, **kw)`
-- `bed(at=(0, 0), size=(1.5, 2.0), rot=0, **kw)`
+- `desk(at=(0, 0), size=(1.5, 0.7), h=0.74, rot=0, monitor=True, **kw)`  
+  Office desk, size = (width, depth), top at `h`; the sitter's side is -Y. monitor=True adds a glowing screen.
+- `sofa(at=(0, 0), w=1.9, rot=0, **kw)`  
+  Sofa `w` metres wide facing +Y (.seat = seat height).
+- `bed(at=(0, 0), size=(1.5, 2.0), rot=0, **kw)`  
+  Bed, size = (width, length); headboard and pillows at the +Y end.
 - `shelf(at=(0, 0), size=(2.4, 0.5, 2.2), levels=4, rot=0, boxes=0.75, seed=0, **kw)`  
   Storage rack; boxes = fill ratio (0 = empty).
-- `crate(at=(0, 0), size=0.6, rot=0, **kw)`
+- `crate(at=(0, 0), size=0.6, rot=0, **kw)`  
+  Plain box standing on `at`: size = one number (a cube) or (x, y, z). Takes add()'s options (parent=, color=...).
 - `crates(at=(0, 0), n=8, spread=1.2, size=(0.35, 0.7), seed=0, **kw)`  
   Loose pile of boxes, merged into one object.
-- `barrel(at=(0, 0), **kw)`
-- `plant(at=(0, 0), h=1.1, seed=0, **kw)`
-- `bottle(at=(0, 0, 0), **kw)`
+- `barrel(at=(0, 0), **kw)`  
+  Barrel, 0.9 m tall, 0.6 m across.
+- `plant(at=(0, 0), h=1.1, seed=0, **kw)`  
+  Potted plant about `h` metres tall (seed varies the foliage).
+- `bottle(at=(0, 0, 0), **kw)`  
+  Wine bottle, 0.31 m tall; `at` is its base (give z = the table top).
 - `glass(at=(0, 0, 0), wine=True, drink='#7a1626', **kw)`  
   Stemmed wine glass (wine=True) or a tumbler. Drawn as a small solid, glossy object so it reads at any size; `drink` colours the liquid surface (None = empty).
-- `plate(at=(0, 0, 0), r=0.13, **kw)`
+- `plate(at=(0, 0, 0), r=0.13, **kw)`  
+  Dinner plate of radius r; `at` is its base (give z = the table top).
 - `candle(at=(0, 0, 0), h=0.16, power=14.0, color='#ffb45e', t=0.0, shadow=False, **kw)`  
   Candle with a gently breathing flame and warm light. Returns the group; .flame, .light. shadow=True makes its light cast shadows (costs render time; use it on the hero candle only).
 - `lamp(at=(0, 0), kind='pendant', h=2.4, color='#ffd9a0', power=None, on=True, rot=0, shadow=True, **kw)`  
@@ -70,8 +87,10 @@
   Cut-away room centred on `at`. walls: any of n e s w (north = +Y) -- leave out the sides facing the camera. doors / windows: [(side, offset_from_wall_centre, width)], e.g. doors=[("n", -1.2, 0.9)]. floor: colour for a floor slab (None = use the scene ground). Returns Node (.w, .d, .h).
 - `wall(a, b, h=2.7, th=0.14, openings=(), **kw)`  
   Free-standing wall from a to b. openings = [(distance_along, width, bottom, top)].
-- `stairs(at=(0, 0), steps=10, w=1.2, rise=0.18, run=0.28, rot=0, **kw)`
-- `fence(pts, h=1.0, gap=0.16, **kw)`
+- `stairs(at=(0, 0), steps=10, w=1.2, rise=0.18, run=0.28, rot=0, **kw)`  
+  Solid flight of steps climbing toward +Y from `at`: steps x rise metres high, steps x run metres long, w wide.
+- `fence(pts, h=1.0, gap=0.16, **kw)`  
+  Picket fence along a polyline of (x, y) points, `h` metres high, one picket every `gap` metres, with two rails.
 - `building(at=(0, 0), size=(12, 10), h=24.0, rot=0, lit=0.0, style='grid', seed=0, **kw)`  
   Office/apartment block with a window grid. lit = fraction of windows glowing (night scenes).
 - `city(blocks=(5, 5), block=26.0, street=10.0, heights=(8, 46), at=(0, 0), lit=0.0, clear=None, seed=1, density=0.92, tall_center=True, **kw)`  
@@ -90,17 +109,20 @@
   fishing | ship (cargo-ish, 10x bigger feel when length ~60) | sail. Nose +Y, floats at z=0.
 - `rocket(at=(0, 0), h=40.0, **kw)`  
   Two-stage launcher standing on its engines. .anchors['nozzle'] is where the flame goes.
-- `train(at=(0, 0), cars=3, rot=0, **kw)`
+- `train(at=(0, 0), cars=3, rot=0, **kw)`  
+  Passenger train: `cars` carriages of 16 m, the first one's centre on `at`, the rest trailing toward -Y. Nose +Y.
 - `tree(at=(0, 0), h=5.0, kind='round', seed=0, **kw)`  
   round | pine | palm | bare. Low-poly, one object.
 - `forest(n=40, area=((-20, -20), (20, 20)), kind='pine', h=(4, 8), avoid=None, seed=3, **kw)`  
   Many trees merged into one object. avoid = (x, y, radius) keeps a clearing.
-- `rocks(n=8, at=(0, 0), spread=3.0, size=(0.3, 1.0), seed=0, **kw)`
+- `rocks(n=8, at=(0, 0), spread=3.0, size=(0.3, 1.0), seed=0, **kw)`  
+  n boulders scattered within `spread` metres of `at`, radii in `size`, merged into one object.
 - `terrain(size=(120, 120), res=(72, 72), height=None, at=(0, 0, 0), **kw)`  
   Faceted height field. height(x, y) -> z (local coords). Sets s.ground_z for placing things on it.
 - `mountain(at=(0, 0), r=40.0, h=30.0, seed=0, res=64, sharp=1.6, plateau=0.0, **kw)`  
   Rocky peak. plateau = radius of a flat summit (for buildings / statues). Sets s.ground_z.
-- `cloud(at=(0, 0, 30), size=8.0, seed=0, **kw)`
+- `cloud(at=(0, 0, 30), size=8.0, seed=0, **kw)`  
+  One puffy cloud about `size` metres across, centred on `at`.
 - `clouds(n=12, area=((-80, -80), (80, 80)), z=(25, 45), size=(8, 18), drift=(1.5, 0, 0), seed=5, **kw)`  
   Scattered cloud layer drifting slowly. Returns the list of nodes.
 - `water(size=400.0, z=0.0, color='#16222c', speed=0.35, at=(0, 0), waves=0.0, wave_size=14.0, **kw)`  
@@ -196,24 +218,30 @@
   Set the resting transform (before any animation).
 - `face(target)`  
   Yaw so +Y points at a world point (x, y).
-- `move(to, t=0.0, dur=1.0, ease='inout')`
-- `move_by(delta, t=0.0, dur=1.0, ease='inout')`
+- `move(to, t=0.0, dur=1.0, ease='inout')`  
+  Move to a point (x, y) or (x, y, z) - in the parent's space when it has a parent - from t over dur seconds.
+- `move_by(delta, t=0.0, dur=1.0, ease='inout')`  
+  Move by an offset (dx, dy, dz) from wherever it is at t.
 - `rotate(to, t=0.0, dur=1.0, ease='inout')`  
   Rotate to absolute (pitch, roll, yaw) degrees; a single number means yaw.
-- `rotate_by(delta, t=0.0, dur=1.0, ease='inout')`
+- `rotate_by(delta, t=0.0, dur=1.0, ease='inout')`  
+  Rotate by (pitch, roll, yaw) degrees from its rotation at t; a single number means yaw (counter-clockwise from above).
 - `turn_to(target, t=0.0, dur=0.5, ease='inout')`  
   Yaw to face a world point (shortest way round).
 - `spin(rate=360.0, axis='z', t=0.0, dur=1000000.0)`  
-  Continuous rotation, `rate` degrees per second (rotors, wheels, radar...).
-- `scale(to, t=0.0, dur=0.6, ease='inout')`
+  Continuous rotation at `rate` degrees per second about the node's own local axis "x", "y" or "z", from t for dur seconds (rotors, fans, radar, a turntable). Positive = counter-clockwise seen from the + end of that axis. For a wheel that has to match how far its vehicle goes, use roll(radius) instead.
+- `scale(to, t=0.0, dur=0.6, ease='inout')`  
+  Scale to a factor (one number, or (x, y, z)) from t over dur seconds.
 - `follow(points, t=0.0, dur=3.0, ease='inout', orient=True, bank=0.0, smooth=True, pitch=True, forward='y')`  
-  Travel along points [(x, y[, z]), ...]; orient=True turns the node along the path (forward="y" for things that face +Y, forward="z" for things that stand upright like a rocket), bank>0 rolls into turns. `ease` may also be a function u -> u for a custom speed profile. Sets .path (use .path.at(u)).
+  Travel along points [(x, y[, z]), ...]; orient=True turns the node along the path (forward="y" for things that face +Y, forward="z" for things that stand upright like a rocket), bank>0 rolls into turns. `ease` may also be a function u -> u for a custom speed profile. Points are in the parent's space (world when there is no parent); with smooth=True the path is a curve through them, with False straight legs. Sets .path (.path.at(u) a point, .path.length metres); node.distance(t) / node.speed(t) give the travel at any time, and wheels parented to the node follow it with wheel.roll(r).
 - `allow(*nodes, through=False)`  
   Tell the clipping check that touching / overlapping these nodes is intended: sitting in a boat, standing in a doorway, a rocket in its launch ring, a drawer in a desk. For a person this does NOT cover a leg, foot or forearm that goes right through the thing and out the other side (a foot through the hull): that is still flagged. through=True silences that as well - only for things that really are meant to pass through. For "nothing collides with this at all" set node.solid = False instead.
 - `rests_on(surface=None, t=0.0, out=None, tol=0.02)`  
   Declare that this thing lies or stands on `surface` (a Node: a truck bed, a jetty, a terrain mesh; None = the ground) from t until out (None = the end). lint then flags it when its lowest point floats more than `tol` metres above the surface, or sinks more than that into it. Works on a group too (an imported model, a rig).
+- `hangs_from(support, t=0.0, out=None, tol=0.02)`  
+  Declare that this thing hangs from `support` from t until out (None = the end): a cable made by s.cable (a load on a hoist), or a Node it is hung on (a trolley under a jib's chords, a lamp under a beam). lint and physics then flag it when it is more than `tol` metres from the support's surface - for a cable, from the cable's end, and when the cable's other end touches nothing. A thing tied to an s.cable counts as touching it anyway; declare it to have a gap reported as a flag instead of passing unseen high above the ground.
 - `drive(pos=None, rot=None, scale=None)`  
-  Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)). Use it for anything the presets don't cover (orbits, physics you computed, synced mechanisms).
+  Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)). pos is in the PARENT's space (world when there is no parent); rot is (pitch_x, roll_y, yaw_z) in degrees (a single number = yaw); scale is a number or (x, y, z). Each one replaces that channel for the whole film (earlier move / rotate calls on it are dropped). The functions run when the film is baked, after build() has finished, so inside them you may read anything: other_node.world(t), node.anchor("x")(t), node.distance(t), cam values... Use it for what the presets don't cover (orbits, physics you computed, linkages). Ready-made mechanisms: s.cable(a, b), node.roll(r), node.attach(target), node.aim(target).
 - `shake(amp=0.05, t=0.0, dur=0.6, freq=18.0, decay=True)`  
   Positional jitter (impacts, engines, turbulence).
 - `wobble(amp=2.0, freq=1.0, axis='y', t=0.0, dur=1000000.0)`  
@@ -222,23 +250,28 @@
   Vertical float (hover, water).
 - `fall(t=0.0, floor=0.0, v0=(0, 0, 0), g=9.8, spin=(0, 0, 0), settle=False)`  
   Ballistic motion from wherever the node is at `t` until it lands. floor = z height, or a function (x, y) -> z such as s.ground_z. v0 = launch velocity (m/s), spin = tumble in degrees/s per axis. The landing time is stored in .t_land.
-- `color(c, t=0.0, dur=0.0, ease='inout')`
-- `opacity(a, t=0.0, dur=0.0, ease='inout')`
+- `color(c, t=0.0, dur=0.0, ease='inout')`  
+  Set the colour (a name, '#hex' or (r, g, b)); with t / dur it changes over time. Faces with paint= keep theirs.
+- `opacity(a, t=0.0, dur=0.0, ease='inout')`  
+  Opacity 0-1 (children follow); with t / dur it fades to that value.
 - `fade_in(t=0.0, dur=0.6, ease='out2')`  
   Invisible before t, then fades up.
-- `fade_out(t=0.0, dur=0.6, ease='in2')`
+- `fade_out(t=0.0, dur=0.6, ease='in2')`  
+  Fade to invisible from t over dur seconds (children follow).
 - `show(t=0.0)`  
   Invisible before t, visible from t.
-- `hide(t=0.0)`
+- `hide(t=0.0)`  
+  Switch off at t, instantly (children too). Chain with show(): n.hide(0).show(4).hide(9).
 - `pop_in(t=0.0, dur=0.45, ease='back')`  
   Scale up from nothing with a small overshoot.
-- `pop_out(t=0.0, dur=0.3, ease='back_in')`
+- `pop_out(t=0.0, dur=0.3, ease='back_in')`  
+  Shrink away to nothing from t.
 - `rise_in(t=0.0, dur=0.8, dist=None, ease='expo')`  
   Fade in while sliding up into place (down for overlay px coords handled automatically).
 - `prop(name, value, t=0.0, dur=0.0, ease='inout')`  
   Animate a custom shader prop: glow, reveal, trim, dash, phase.
 - `glow(value, t=0.0, dur=0.0, ease='inout')`  
-  Emission multiplier (1 = exact colour; >1 hotter).
+  Emission multiplier (1 = exact colour; >1 hotter). On a s.group(..., tint=True) it reaches every part.
 - `flicker(t=0.0, dur=1.0, lo=0.75, hi=1.0, freq=1.0)`  
   Living shimmer on the glow (flames, bulbs): brightness wanders between lo and hi times its value. freq = dominant rate in Hz (0.3 lazy ... 1.6 nervous). It is band-limited, so it never strobes; for a hard on/off use blink().
 - `pulse(t=0.0, dur=1000000.0, lo=0.4, hi=1.0, freq=1.0, prop='glow')`  
@@ -248,7 +281,17 @@
 - `world(t, local_point=(0, 0, 0))`  
   World position of a local point at time t.
 - `anchor(name_or_point=(0, 0, 0))`  
-  Callable t -> world position; pass to labels, camera look/track, holds.
+  Callable t -> world position; pass to labels, camera look/track, holds, cable ends, attach / aim.
+- `distance(t, signed=False)`  
+  Metres this node's origin has travelled (along its real path, world space) between 0 and t - an odometer. signed=True counts travel against its own +Y (backing up) as negative. Use it inside drive() functions.
+- `speed(t, signed=False)`  
+  Speed of this node's origin at time t, m/s (signed=True: negative while it backs up).
+- `roll(radius, axis='x', by=None, t=0.0)`  
+  Turn about the node's own axle (local `axis`, "x" = what Mesh.wheel builds) by distance / radius from t on: a wheel on a cart, a roller on a conveyor. by=None: the distance is what this node actually covers on the floor below it (its vehicle's motion, turns and reversing included - forward rolls forward, backing up rolls back); by=<Node>: that node's signed travel; by=<function t -> metres>: anything else (a winch drum paying out cable_length(t)). It adds to the node's rotation, so give the wheel node no other spin; steer it with yaw only. A negative radius turns it the other way.
+- `attach(target, offset=(0, 0, 0), t=None, out=None)`  
+  Stay at `offset` (world metres) from a target - a Node, an anchor, a point or a function t -> point - from t (None = the start) until out (None = the end; after out it stays where it was), without being parented: it keeps its own rotation. A label post over a moving cart, a hook that follows a trolley, a dust cloud following a truck. (To turn with the thing too, parent it instead: parent=node.)
+- `aim(target, t=0.0, out=None, axis='+y', blend=0.0)`  
+  Point the node's local `axis` ("+y" = its front, "-z" = the way a lamp or spot shines, "+z" = an upright thing's top) at a target. A Node, an anchor or a function t -> point is FOLLOWED from t until out (None = the end), re-aimed every frame (a searchlight on a runner, a turret, a camera head); blend = seconds to swing round to it from the current heading. A fixed point (x, y, z) aims it ONCE, from where it stands at t (a lamp head bolted on toward a spot): it then keeps that angle on its parent, and costs nothing per frame.
 - `eff_alpha(t)`
 - `eff_vis(t)`
 
@@ -322,12 +365,14 @@
   Keep looking at a moving Node / anchor from t for dur seconds (eases in over `blend`).
 - `follow(target, offset=(0, -6, 3), t=0.0, dur=1000000.0, blend=0.0, local=False)`  
   Chase cam: camera position = target + offset, from t for dur seconds. It only moves the camera - pair it with look=target / track(target). offset is in world axes; local=True measures it in the target Node's own axes (x right, y forward, z up) so the camera swings round with a turning vehicle. blend = seconds to glide from the current position into the chase position (0 = snap; use right after a cut).
-- `frame(targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease='inout')`  
-  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur. A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point. The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account.
+- `frame(targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease='inout', over=None)`  
+  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur. A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point. over=(t0, t1): fit them over that whole span instead of one instant - things that move stay in, and so they do through whatever the camera does in the span (an orbit / push / to declared after or before this call): the shot is pulled back until every target is inside the frame at every moment of the span. The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account.
 - `shake(amp=0.08, t=0.0, dur=0.7, freq=16.0, decay=True)`  
   Impact shake. amp in metres at the look point.
 - `handheld(amount=1.0, t=0.0, dur=1000000.0)`  
   Subtle organic drift so locked-off shots still breathe.
+- `inspect(pos=None, look=None, lens=None, ortho=None)`  
+  Replace the film's camera with a fixed one for the whole film (`still` / `sheet --cam x,y,z --look x,y,z`). Only what is given is replaced; the rest stays as the film has it. Lighting stays aimed as in the film.
 - `project(p, t, W, H)`  
   World point -> overlay px (x, y, depth). depth <= 0 means behind the camera.
 
@@ -335,14 +380,18 @@
 
 - `add(other, at=(0, 0, 0), rot=(0, 0, 0), scale=1.0)`  
   Merge another Mesh builder (transformed) into this one.
-- `bounds()`
+- `bounds()`  
+  (lo, hi): the corners of the box around everything added so far, in this Mesh's own coordinates (two numpy arrays (x, y, z)). An empty Mesh gives two zero vectors.
+- `size()`  
+  (x, y, z) extent of everything added so far, in metres (0, 0, 0 for an empty Mesh).
 - `box(size=(1, 1, 1), at=(0, 0, 0), rot=(0, 0, 0), bottom=False, taper=1.0, bevel=0.0, **kw)`  
   Box centred on `at` (bottom=True: sits on `at`). taper<1 narrows the top (roofs, plinths). bevel = chamfer width in metres on every edge (upholstery, machined parts; gives soft double edges when outlined).
 - `plane(size=(1, 1), at=(0, 0, 0), rot=(0, 0, 0), **kw)`  
   Flat quad in XY facing +Z.
 - `cyl(r=0.5, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), seg=24, r2=None, cap=True, centered=False, **kw)`  
   Cylinder along +Z with base at `at`. r2 = top radius (0 -> cone).
-- `cone(r=0.5, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), seg=24, **kw)`
+- `cone(r=0.5, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), seg=24, **kw)`  
+  Cone standing on `at` (base centre), point toward +Z.
 - `sphere(r=0.5, at=(0, 0, 0), rot=(0, 0, 0), seg=20, rings=None, scale=1.0, **kw)`  
   UV sphere centred on `at`; scale=(x, y, z) squashes it into an ellipsoid.
 - `rock(r=0.5, at=(0, 0, 0), rot=(0, 0, 0), scale=1.0, jitter=0.25, seed=0, sub=1, **kw)`  
@@ -361,9 +410,320 @@
   Height-field grid. height(x, y) -> z. Faceted by default (low-poly look).
 - `array(part, count, step=(1, 0, 0), at=(0, 0, 0))`  
   Repeat another Mesh `count` times, offset by `step` each time.
+- `poly(verts, faces, at=(0, 0, 0), rot=(0, 0, 0), smooth=False, **kw)`  
+  Raw polygons, placed at `at`: verts = [(x, y, z), ...], faces = [(i, j, k, ...), ...] (indices into verts, counter-clockwise seen from outside). Closed shells are re-wound outward on build, so winding mistakes there are forgiven; an open sheet keeps the winding you give it. Takes paint= / emit= like every primitive.
+- `torus(r=0.5, minor=0.05, at=(0, 0, 0), rot=(0, 0, 0), arc=360.0, start=0.0, seg=None, sides=12, **kw)`  
+  Ring CENTRED on `at`, lying in the XY plane around +Z: `r` = radius of the centre line, `minor` = radius of the tube. arc < 360 makes a closed-off bend (a pipe elbow) from angle `start` (0 = +X) counter-clockwise. Wheels' tyres, hoops, rings, handles, elbows; stand it up with rot=(90, 0, 0).
+- `arc(r=1.0, angle=90.0, width=0.2, h=0.05, at=(0, 0, 0), rot=(0, 0, 0), start=0.0, seg=None, **kw)`  
+  Flat curved band with its BASE on `at` (the centre of the circle), rising +Z by h: centre-line radius `r`, radial `width`, from angle `start` (0 = +X) counter-clockwise through `angle` degrees. width >= 2 r gives a pie slice; angle=360 a flat ring (washer, track, dial). Curved kerbs, rails, gauge faces, arches (stood up).
+- `prism(pts, length=1.0, at=(0, 0, 0), rot=(0, 0, 0), axis='x', **kw)`  
+  A 2D profile pushed straight along `axis`, CENTRED on `at` along that axis: axis="x" takes pts as (y, z), "y" as (x, z), "z" as (x, y). Any polygon (concave ok): I-beams, rails, gutters, roof ridges, ramps, steps.
+- `wedge(size=(1, 1, 1), at=(0, 0, 0), rot=(0, 0, 0), **kw)`  
+  Ramp with its BASE on `at` (centred in x and y): size = (width x, depth y, height z); the slope rises toward +Y (low edge at -Y on the ground, the tall face at +Y). Ramps, loading wedges, door stops, roof halves.
+- `frame(size=(1.0, 1.0), bar=0.06, depth=None, at=(0, 0, 0), rot=(0, 0, 0), bottom=True, **kw)`  
+  Hollow rectangle standing upright in the XZ plane with its BOTTOM centre on `at`: size = (outer width, outer height), `bar` = width of the sides, `depth` = thickness along Y (default = bar). bottom=False leaves the bottom bar out: a gantry, goal, door frame or arch. Window and picture frames, portal cranes.
+- `truss(a=(0, 0, 0), b=(0, 0, 3), width=0.5, bays=None, section='square', chord=None, lace=None, pattern='zigzag', rungs=True, up=None, at=(0, 0, 0), rot=(0, 0, 0), seg=8, **kw)`  
+  Lattice beam whose centre line runs from `a` to `b` (both relative to `at`): chords along it plus lacing. section: "square" (4 chords, a crane mast), "triangle" (3 chords, apex toward `up`: a crane jib) or "flat" (2 chords one above the other: a girder, a ladder laid on edge). width = section size; bays = panels along it (default: about square panels); chord / lace = tube radii (default 4.5 % and 2.5 % of width); pattern = "zigzag" (Warren) | "x" (cross-braced) | "none"; rungs = struts across at every panel joint. up = which way the section's top faces (default +Z, or +Y for an upright beam). Masts, jibs, pylons, bridges, gantries, towers. Where the chords are (tube CENTRES, so the outside is one chord radius further out): "square" at +-width/2 both ways from the centre line; "triangle" two at -0.29 width and the apex at +0.58 width along `up`, +-width/2 across; "flat" at +-width/2 along `up`. The beam ends exactly at `a` and `b`: what sits on it or hangs under it must reach those tubes (a top plate at b, a trolley at -0.29 width - chord radius under a triangle jib).
+- `wheel(r=0.3, width=0.2, hub=0.45, axis='x', at=(0, 0, 0), rot=(0, 0, 0), seg=24, bolts=5, spokes=0, hub_paint=None, **kw)`  
+  Tyre + hub CENTRED on `at` (the middle of the axle), axle along `axis`: "x" (default) for a wheel that rolls along +Y - the way every vehicle faces. hub = hub radius as a fraction of r (0 = none); bolts = studs on both hub faces (they show the wheel turning); spokes = bars from hub to rim instead of a solid web (cart, bicycle); hub_paint colours the web, hub, bolts and spokes (the tyre keeps the node colour / paint=). To make it turn: give each wheel its own node, at the axle, parented to the vehicle - s.add(Mesh().wheel(.3, .2), at=(x, y, .3), parent=cart).roll(.3) - and it rolls by itself.
+- `pipe(points, r=0.05, bend=None, at=(0, 0, 0), rot=(0, 0, 0), seg=12, **kw)`  
+  Round pipe through 3D points (relative to `at`) with ROUNDED corners of radius `bend` (default 2 r): plumbing, handrails, roll cages, exhausts, bent bars. (For a smooth curve through the points use tube().)
+- `mirror(axis='x', at=0.0)`  
+  Add the mirror image of everything added so far, reflected across the plane axis = `at` (default x = 0): build one side of a symmetric thing, then mirror it. Faces are re-wound so the copy points outward too.
+- `radial(part, n=6, r=0.0, axis='z', at=(0, 0, 0), start=0.0)`  
+  n copies of the Mesh `part` spaced evenly around `axis` through `at`, each pushed out by `r` first (along +X for axis z, +Y for axis x, +Z for axis y) and turned with its slot: spokes, bolts, blades, fins, chairs round a table, columns round a dome.
 - `build(name='mesh', ink=False, ink_angle=28.0, ink_color='#f2f2f2', uv=None, recalc=False, outward=True)`  
   -> bpy mesh. ink=True adds outline geometry (material slots: 0 fill, 1 ink, 2 ink hull).
+
+## Model (what s.model returns: a Node, plus these)
+
+- `part(name)`  
+  A part by the file's object name, or a glob ("Wheels*") - several matches act together.
+- `play(name, t=0.0, dur=None, loop=True, speed=1.0, fade=0.2)`  
+  Play one of the file's clips from scene time t: for dur seconds, or (loop=True) until the next play() or the end of the film, or (loop=False, dur=None) once. speed scales the clip's own tempo. Consecutive clips and the rest pose cross-fade over `fade` seconds. Call it again to chain clips: m.play("Walk", t=8, dur=6).play("Survey", t=14).
+- `prop(name, value, t=0.0, dur=0.0, ease='inout')`
+- `flicker(t=0.0, dur=1.0, lo=0.75, hi=1.0, freq=1.0)`
+- `pulse(t=0.0, dur=1000000.0, lo=0.4, hi=1.0, freq=1.0, prop='glow')`
 
 ## Poses
 
 `stand` `attention` `relaxed` `tpose` `arms_open` `sit` `sit_back` `sit_lean` `sit_table` `sit_floor` `crouch` `kneel` `lean_over` `examine` `lie` `lie_front` `sprawl` `arms_crossed` `hands_hips` `hands_up` `cheer` `wave` `point` `point_up` `reach_up` `phone` `think` `drink` `talk` `shrug` `desk` `drive` `carry` `push` `guard` `punch` `punch_l` `kick` `strike` `windup` `dive` `recoil` `choke` `grab` `cower` `aim` `salute` `pray` `hang` `float` `fall` `run_pose` `dance` `hug` `toast` `eat`
+
+## Colours (color=, any '#rrggbb' or (r, g, b) 0-1 works too)
+
+- `white` #f4f4f2  (WHITE)
+- `bone` #e8e4da  (BONE)
+- `grey` #b9b9b9  (GREY)
+- `gray` #b9b9b9
+- `mid` #7d7d7d  (MID)
+- `dim` #4a4a4a  (DIM)
+- `dark` #2a2a2a  (DARK)
+- `black` #0b0b0b  (BLACK)
+- `red` #ff4136  (RED)
+- `blue` #2f9bff  (BLUE)
+- `amber` #ffb224  (AMBER)
+- `yellow` #ffd84a  (YELLOW)
+- `green` #3ddc84  (GREEN)
+- `teal` #2ad4c4  (TEAL)
+- `cyan` #4fd8ff  (CYAN)
+- `orange` #ff7a1a  (ORANGE)
+- `pink` #ff5c8a  (PINK)
+- `violet` #9a7bff  (VIOLET)
+- `lime` #b6f23e  (LIME)
+- `fire` #ff8a1f  (FIRE)
+- `ember` #ff4a12  (EMBER)
+- `ice` #bfe6ff  (ICE)
+- `gold` #e8b649  (GOLD)
+- `bg` #151515
+
+## Eases (ease=, or any function u -> u)
+
+- `linear`
+- `in`
+- `out`
+- `inout`
+- `soft`  smoothstep
+- `softer`  smootherstep
+- `in2`
+- `out2`
+- `expo`  fast then settle
+- `expo_in`
+- `expo_inout`
+- `back`  overshoot
+- `back_in`
+- `elastic`
+- `bounce`
+- `spring`
+- `step`
+
+## Looks (look = "noir", or NOIR.but(field=value, ...))
+
+- `noir` (NOIR)  the Look() defaults: bg=BG ('#151515'), ground='#232323', fade=(14.0, 34.0), ambient_power=0.04, key=1.3, person='white', glow=0.3, dof=2.8
+- `clay` (CLAY)  bg='#d2d2d0', ground='#d6d6d4', ambient='#ffffff', ambient_power=0.4, key=2.5, key_color='#fff6ea', key_dir=(-50.0, 46.0), key_soft=7.0, fill=0.08, prop='#dededc', rough=0.9, person='red', person_light=1.5, glow=0.14, dof=1.2, miniature=1.0, vignette=0.26, fade=(30.0, 70.0), text='#1b1b1b', text_dim='#5c5c5c', aberration=0.0015
+- `blueprint` (BLUEPRINT)  bg='#151515', ground=None, mat='fill', prop='#272727', ink=True, ink_width=1.15, ink_color='#e9e9e9', ambient_power=0.0, key=0.0, fill=0.0, person='white', person_light=0.0, glow=0.3, glow_size=0.3, dof=None, vignette=0.3, aberration=0.007, fade=None, ao=False
+- `dusk` (DUSK)  bg='#1a1d2b', ground='#2b2d3a', ambient='#7f8fd0', ambient_power=0.22, key=2.4, key_color='#ffb27a', key_dir=(-110.0, 14.0), key_soft=6.0, fill=0.18, fill_color='#6f86ff', prop='#8d8a92', fade=(40.0, 120.0), dof=2.8, glow=0.6
+- `paper` (PAPER)  bg='#efece4', ground=None, mat='fill', prop='#e6e2d8', ink=True, ink_color='#2b2924', ink_width=1.25, ambient_power=0.0, key=0.0, fill=0.0, person='#1c1c1c', person_light=0.0, glow=0.0, dof=None, vignette=0.12, aberration=0.0, fade=None, text='#1c1c1c', text_dim='#6b675f', ao=False
+
+## Look fields (LOOK.but(...); ambient=<number> sets ambient_power)
+
+- `bg` = BG ('#151515')  what the camera sees behind everything
+- `ground` = '#232323'  ground plane colour (None = no ground)
+- `ground_mat` = 'clay'  ground material (clay = lit; gloss mirrors the key)
+- `fade` = (14.0, 34.0)  ground/objects dissolve into bg between these radii (m) around fade_center
+- `fade_center` = (0.0, 0.0)  (x, y) the fade radii are measured from
+- `fog` = None  (start, end[, max]) camera-distance fade into bg
+- `ambient` = '#ffffff'  sky light colour
+- `ambient_power` = 0.04
+- `key` = 1.3  sun strength (low: the silhouettes' own glow does much of the lighting)
+- `key_color` = '#ffffff'
+- `key_dir` = (-58.0, 46.0)  (azimuth, elevation) deg, where the key comes FROM (azimuth: see key_rel)
+- `key_rel` = True  azimuth relative to the first camera angle: 0 = from the camera, -90 = camera-left, 180 = backlight; False = world (0 = from +Y, 90 = from +X)
+- `key_soft` = 14.0  sun angular size (deg) -> shadow softness
+- `fill` = 0.25  shadowless counter light, fraction of key
+- `fill_color` = '#dfe6f5'  fill light colour
+- `ao` = True  ambient occlusion (contact shading in corners and under things)
+- `prop` = '#868686'  default object colour
+- `mat` = 'clay'  default material
+- `rough` = 0.82  roughness of the clay material
+- `person` = 'white'  default silhouette colour
+- `person_light` = 1.0  colour pool each silhouette casts on the floor around it (x 60 W)
+- `ink` = False  outline feature edges
+- `ink_color` = '#f2f2f2'  outline colour
+- `ink_width` = 1.5  outline width in px (constant on screen)
+- `glow` = 0.3  bloom strength around emissive things
+- `glow_size` = 0.35
+- `dof` = 2.8  default f-stop (None = everything sharp)
+- `miniature` = 0.3  0 = real lens; 1 = blur grows with distance like a tilt-shift miniature
+- `vignette` = 0.42
+- `grain` = 5  film grain / dither strength at encode (0-12)
+- `aberration` = 0.006  chromatic fringe at frame edges
+- `motion_blur` = 0.4  shutter (0 = off)
+- `exposure` = 0.0
+- `text` = '#f1f1ef'  overlay text colour
+- `text_dim` = '#9a9a98'  secondary text (speaker tags, sub-lines)
+- `accent` = 'red'  accent colour (stamp rules, focus rings, arrows, zones)
+
+## Materials (mat=)
+
+- `clay`  lit, matte (the default)
+- `satin`  lit, a soft sheen
+- `gloss`  lit, shiny (mirrors lights)
+- `metal`  lit, metallic
+- `glass`  lit, see-through
+- `water`  rippling glossy water surface
+- `flat`  unlit colour that glows (subjects, silhouettes)
+- `fill`  unlit colour, no glow (masks, blueprint bodies)
+
+## Poses by kind (p.pose(name, t), s.person(pose=...))
+
+- standing: `stand` `attention` `relaxed` `tpose` `arms_open`
+- seated: `sit` `sit_back` `sit_lean` `sit_table` `sit_floor` `desk` `drive` `eat`
+- low: `crouch` `kneel` `lean_over` `examine` `cower`
+- lying (feet toward the heading): `lie` `lie_front` `sprawl`
+- arms: `arms_crossed` `hands_hips` `hands_up` `cheer` `wave` `point` `point_up` `reach_up` `salute` `pray` `hug` `toast`
+- talking, holding, handling: `phone` `think` `drink` `talk` `shrug` `carry` `push` `aim`
+- fighting: `guard` `punch` `punch_l` `kick` `recoil` `choke` `grab`
+- football: `windup` `strike` `dive`
+- in motion: `hang` `float` `fall` `run_pose` `dance`
+- joints for p.pose(t=..., joint=...): hips spine head (fwd, side, twist) | arm_l arm_r leg_l leg_r (fwd, out, twist) | elbow_l elbow_r knee_l knee_r foot_l foot_r (degrees) | lift (m) | grip_l grip_r (0 open - 1 fist) | hand_l hand_r (x, y, z[, surface]) IK target in chest space
+
+## Actions (p.act(name, t, dur=None, **options); .t_end = when it ends)
+
+- act `bow`
+- act `celebrate`
+- act `check_watch`
+- act `cheer`
+- act `clap`
+- act `climb`(height=2.5)
+- act `dance`
+- act `drink`
+- act `facepalm`
+- act `flinch`
+- act `hop`(height=0.16, dist=0.0)
+- act `jump`(height=0.45, dist=0.0)
+- act `kick`
+- act `knock`
+- act `look_around`
+- act `pick_up`(target=None, side='r')
+- act `point`(target=None)
+- act `punch`(side='r')
+- act `shrug`
+- act `sit_down`(seat=0.46, pose='sit', step=0.35)
+- act `stand_up`(step=0.3)
+- act `stumble`
+- act `throw`(side='r')
+- act `type`
+- act `wait`
+- act `wave`
+
+## Walk styles (p.walk(to, t, style=...), p.run, p.pace)
+
+- `stroll`  0.85 m/s
+- `walk`  1.25 m/s
+- `march`  1.4 m/s
+- `carry`  1.05 m/s
+- `sneak`  0.65 m/s
+- `limp`  0.7 m/s
+- `trudge`  0.75 m/s
+- `drunk`  0.65 m/s
+- `jog`  2.6 m/s (runs: both feet leave the ground)
+- `run`  4.2 m/s (runs: both feet leave the ground)
+- `sprint`  6.5 m/s (runs: both feet leave the ground)
+
+## Gestures (p.gesture(kind, t, dur) - layered on any pose)
+
+- gesture `talk`
+- gesture `nod`
+- gesture `shake`
+- gesture `laugh`
+- gesture `tremble`
+- gesture `struggle`
+- gesture `breathe_hard`
+- gesture `wave`
+- gesture `sway`
+- gesture `type`
+- gesture `chew`
+
+## Figures (s.person / s.figure: build=, hair=, hat=, outfit=)
+
+- build: man woman slim heavy child robot  (a child is 1.15 m by default)
+- hair: short bun pony spiky curly afro mohawk bob long bald
+- hat: tophat fedora cap helmet bobby beanie hood crown chef
+- outfit: dress skirt gown robe coat backpack
+
+## Text (s.text / caption / stamp / counter / clock / title)
+
+- style=: `label` (30 px)  `tag` (24 px)  `caption` (36 px)  `small` (22 px)  `mono` (26 px)  `data` (44 px)  `title` (96 px)  `quote` (54 px)  `display` (150 px)  `heading` (52 px)
+- enter=: letters words fade rise drop slide wipe pop flicker type cut
+- exit=: fade sink wipe cut
+- at= (named places): top_left top top_right left center right bottom_left bottom bottom_right  - or (x, y) px from the top left of the 1920x1080 canvas
+
+## Label styles (s.label(target, text, style=...))
+
+- label style `box`
+- label style `tag`
+- label style `line`
+- label style `plain`
+
+## Kinds and options (kind=, walls=)
+
+- lamp(kind=): pendant floor desk street gas
+- room(walls=): any of n e s w (north = +Y)
+- car(kind=): sedan van truck police taxi
+- cabin(walls=): left right both ''
+- boat(kind=): fishing ship sail
+- tree(kind=): round pine palm bare
+- forest(kind=): round pine palm bare
+- light(kind=): point spot area sun
+
+## Anchors and handles (node.anchor('name'), node.parts / attributes)
+
+- person: p.anchor('head' | 'above' | 'face' | 'chest' | 'hips' | 'hand_l' | 'hand_r' | 'foot_l' | 'foot_r' | 'feet'); body parts p.part[...]: pelvis chest head uarm_l farm_l hand_l thigh_l shin_l foot_l uarm_r farm_r hand_r thigh_r shin_r foot_r; p.head p.chest p.pelvis p.hand_l p.hand_r p.foot_l p.foot_r
+- chair: .seat
+- stool: .seat
+- table: anchors 'top'; .h
+- desk: .h
+- sofa: .seat
+- bed: .h
+- candle: parts ['flame'] ['light']
+- lamp: parts ['bulb'] ['light']
+- door: parts ['leaf']; .open()
+- room: .w .d .h
+- building: anchors 'top'; .h
+- city: .pitch
+- road: .length .path
+- car: anchors 'front' 'rear' 'roof' 'center'; .length .beams
+- airliner: anchors 'nose' 'tail' 'engine_l' 'engine_r' 'wing_l' 'wing_r'
+- cabin: .seat_h .rows .width .length .seat() .aisle()
+- helicopter: anchors 'nose' 'cabin' 'tail'; parts ['body'] ['rotor'] ['tail_rotor'] ['disc']
+- boat: anchors 'bow' 'deck' 'foredeck' 'aft_deck' 'helm' 'masthead' 'stern'; .length .beam .deck_z
+- rocket: anchors 'nozzle' 'tip'; .h
+
+## Helpers (from umbra import *)
+
+- `lin(c, alpha=None)`  Any colour spec -> linear (r, g, b, a) for Blender.  (colors.py)
+- `srgb(c)`  Any colour spec -> (r, g, b, a) in sRGB 0-1.  (colors.py)
+- `mix_color(a, b, f)`  Blend two colour specs in sRGB space, returns an sRGB tuple.  (colors.py)
+- `ease(name, u)`  (track.py)
+- `lerp(a, b, u)`  (track.py)
+- `clamp(x, a=0.0, b=1.0)`  (track.py)
+- `smoothstep(a, b, x)`  (track.py)
+- `noise1(x, seed=0.0)`  Cheap smooth 1D noise in [-1, 1] (sum of incommensurate sines).  (track.py)
+- `v3(p, z=0.0)`  Accept (x, y) or (x, y, z).  (xform.py)
+- `Path(points, smooth=True, closed=False)`  Arc-length parametrised polyline: .at(u) position, .dir(u) tangent, u in 0..1.  (xform.py)
+- `yaw_to(frm, to)`  Heading (deg) that makes a +Y-forward object at `frm` face `to`.  (xform.py)
+- `prop(fn=None, *, name=None)`  Decorator: `@prop` on `def thing(s, at=(0, 0), ...)` makes `s.thing(...)` available on every Scene.  (props.py)
+- `box(size=(1, 1, 1), **kw)`  (geom.py)
+- `cyl(r=0.5, h=1.0, **kw)`  (geom.py)
+- `cone(r=0.5, h=1.0, **kw)`  (geom.py)
+- `sphere(r=0.5, **kw)`  (geom.py)
+- `rock(r=0.5, **kw)`  (geom.py)
+- `plane(size=(1, 1), **kw)`  (geom.py)
+- `extrude(pts, h=1.0, **kw)`  (geom.py)
+- `lathe(profile, **kw)`  (geom.py)
+- `tube(path, r=0.02, **kw)`  (geom.py)
+- `terrain(size=(40, 40), **kw)`  (geom.py)
+- `poly(verts, faces, **kw)`  (geom.py)
+- `torus(r=0.5, minor=0.05, **kw)`  (geom.py)
+- `arc(r=1.0, angle=90.0, **kw)`  (geom.py)
+- `prism(pts, length=1.0, **kw)`  (geom.py)
+- `wedge(size=(1, 1, 1), **kw)`  (geom.py)
+- `frame(size=(1.0, 1.0), bar=0.06, **kw)`  (geom.py)
+- `truss(a=(0, 0, 0), b=(0, 0, 3), width=0.5, **kw)`  (geom.py)
+- `wheel(r=0.3, width=0.2, **kw)`  (geom.py)
+- `pipe(points, r=0.05, **kw)`  (geom.py)
+- `Look(**kw)`  (look.py)
+
+## Commands (python -m umbra <command> --help for the options)
+
+- `python -m umbra render`  render the mp4
+- `python -m umbra still`  render single frames
+- `python -m umbra sheet`  contact sheet across the timeline (cheap visual check)
+- `python -m umbra lint`  build + preflight checks only (clipping, ground, lights) - no rendering, no GPU
+- `python -m umbra physics`  measure contact and collision on every moving mesh, frame by frame (report + exit code)
+- `python -m umbra blend`  export an editable .blend
+- `python -m umbra inspect`  what is inside a model file (.glb .gltf .obj .fbx .stl): size, parts, clips - no GPU
+- `python -m umbra check`  measure flicker in a rendered video
+- `python -m umbra api`  signatures and every name you can pass (colours, eases, looks, poses, kinds, anchors...): python -m umbra api trail
+- `python -m umbra doctor`  check the toolchain
+- `python -m umbra view`  one thing on its own: front, side, back, top and two 3/4 views on one sheet, with its size, anchors and parts (python -m umbra view car | model.glb | props.py:lantern)

@@ -9,6 +9,7 @@ import numpy as np
 from .track import Track, noise1, flick, _hz
 from .xform import trs, v3, Path, yaw_to, norm
 from .colors import lin
+from . import _check
 
 
 class Node:
@@ -47,15 +48,21 @@ class Node:
         return self.scene.add(mesh, **kw)
 
     def __getitem__(self, key):
-        return self.parts[key]
+        try:
+            return self.parts[key]
+        except (KeyError, TypeError):
+            if not isinstance(key, str):                 # node[0]: something treated this node as a point
+                raise _check.not_a_point(self, None, "at") from None
+            raise _check.UnknownName(f"{self.name}[{key!r}]: no part of that name. Parts: "
+                                 f"{_check.options_text(self.parts) or '(none)'}") from None
 
     # ------------------------------------------------------------------ static placement
     def at(self, pos=None, rot=None, scale=None):
         """Set the resting transform (before any animation)."""
         if pos is not None:
-            self.pos.set(v3(pos))
+            self.pos.set(v3(_check.point(pos)))
         if rot is not None:
-            self.rot.set(_rot(rot))
+            self.rot.set(_rot(_check.rotation(rot)))
         if scale is not None:
             self.scl.set(_scl(scale))
         return self
@@ -69,26 +76,34 @@ class Node:
 
     # ------------------------------------------------------------------ transform animation
     def move(self, to, t=0.0, dur=1.0, ease="inout"):
-        self.pos.to(v3(to), t, dur, ease)
+        """Move to a point (x, y) or (x, y, z) - in the parent's space when it has a parent - from t over dur seconds."""
+        _check.timing(self, t, dur, "move")
+        self.pos.to(v3(_check.point(to, "move", "to")), t, dur, ease)
         return self
 
     def move_by(self, delta, t=0.0, dur=1.0, ease="inout"):
-        d = v3(delta)
+        """Move by an offset (dx, dy, dz) from wherever it is at t."""
+        _check.timing(self, t, dur, "move_by")
+        d = v3(_check.point(delta, "move_by", "delta"))
         self.pos.fn(lambda u, start: start + d * u, t, dur, ease)
         return self
 
     def rotate(self, to, t=0.0, dur=1.0, ease="inout"):
         """Rotate to absolute (pitch, roll, yaw) degrees; a single number means yaw."""
-        self.rot.to(_rot(to), t, dur, ease)
+        _check.timing(self, t, dur, "rotate")
+        self.rot.to(_rot(_check.rotation(to, "rotate", "to")), t, dur, ease)
         return self
 
     def rotate_by(self, delta, t=0.0, dur=1.0, ease="inout"):
-        d = _rot(delta)
+        """Rotate by (pitch, roll, yaw) degrees from its rotation at t; a single number means yaw (counter-clockwise from above)."""
+        _check.timing(self, t, dur, "rotate_by")
+        d = _rot(_check.rotation(delta, "rotate_by", "delta"))
         self.rot.fn(lambda u, start: start + d * u, t, dur, ease)
         return self
 
     def turn_to(self, target, t=0.0, dur=0.5, ease="inout"):
         """Yaw to face a world point (shortest way round)."""
+        _check.timing(self, t, dur, "turn_to")
         def f(u, start):
             p = self.pos.at(t)
             want = yaw_to(p, target)
@@ -98,8 +113,10 @@ class Node:
         return self
 
     def spin(self, rate=360.0, axis="z", t=0.0, dur=1e6):
-        """Continuous rotation, `rate` degrees per second (rotors, wheels, radar...)."""
-        i = "xyz".index(axis)
+        """Continuous rotation at `rate` degrees per second about the node's own local axis "x", "y" or "z", from t
+        for dur seconds (rotors, fans, radar, a turntable). Positive = counter-clockwise seen from the + end of that
+        axis. For a wheel that has to match how far its vehicle goes, use roll(radius) instead."""
+        i = "xyz".index(_check.choice(axis, "xyz", "spin", "axis"))
 
         def f(tt):
             d = np.zeros(3)
@@ -109,14 +126,20 @@ class Node:
         return self
 
     def scale(self, to, t=0.0, dur=0.6, ease="inout"):
+        """Scale to a factor (one number, or (x, y, z)) from t over dur seconds."""
+        _check.timing(self, t, dur, "scale")
         self.scl.to(_scl(to), t, dur, ease)
         return self
 
     def follow(self, points, t=0.0, dur=3.0, ease="inout", orient=True, bank=0.0, smooth=True, pitch=True, forward="y"):
         """Travel along points [(x, y[, z]), ...]; orient=True turns the node along the path (forward="y" for things
         that face +Y, forward="z" for things that stand upright like a rocket), bank>0 rolls into turns.
-        `ease` may also be a function u -> u for a custom speed profile. Sets .path (use .path.at(u))."""
-        path = Path(points, smooth=smooth)
+        `ease` may also be a function u -> u for a custom speed profile. Points are in the parent's space (world when
+        there is no parent); with smooth=True the path is a curve through them, with False straight legs. Sets .path
+        (.path.at(u) a point, .path.length metres); node.distance(t) / node.speed(t) give the travel at any time,
+        and wheels parented to the node follow it with wheel.roll(r)."""
+        _check.timing(self, t, dur, "follow")
+        path = Path(_check.points(points, "follow"), smooth=smooth)
         self.path = path
         self.pos.fn(lambda u, start: path.at(u), t, dur, ease)
         if orient:
@@ -143,9 +166,13 @@ class Node:
         forearm that goes right through the thing and out the other side (a foot through the hull): that is still
         flagged. through=True silences that as well - only for things that really are meant to pass through.
         For "nothing collides with this at all" set node.solid = False instead."""
-        self.__dict__.setdefault("_allowed", set()).update(id(n) for n in nodes)
+        ids = {id(n) for n in nodes}
+        for n in nodes:                                   # an imported model: all of its parts
+            if getattr(n, "is_model", False):
+                ids.update(id(p) for p in n.parts.values())
+        self.__dict__.setdefault("_allowed", set()).update(ids)
         if through:
-            self.__dict__.setdefault("_allowed_through", set()).update(id(n) for n in nodes)
+            self.__dict__.setdefault("_allowed_through", set()).update(ids)
         return self
 
     def rests_on(self, surface=None, t=0.0, out=None, tol=0.02):
@@ -155,9 +182,23 @@ class Node:
         self.__dict__.setdefault("_rests", []).append((surface, float(t), None if out is None else float(out), float(tol)))
         return self
 
+    def hangs_from(self, support, t=0.0, out=None, tol=0.02):
+        """Declare that this thing hangs from `support` from t until out (None = the end): a cable made by s.cable
+        (a load on a hoist), or a Node it is hung on (a trolley under a jib's chords, a lamp under a beam). lint and
+        physics then flag it when it is more than `tol` metres from the support's surface - for a cable, from the
+        cable's end, and when the cable's other end touches nothing. A thing tied to an s.cable counts as touching
+        it anyway; declare it to have a gap reported as a flag instead of passing unseen high above the ground."""
+        self.__dict__.setdefault("_hangs", []).append((support, float(t), None if out is None else float(out), float(tol)))
+        return self
+
     def drive(self, pos=None, rot=None, scale=None):
         """Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)).
-        Use it for anything the presets don't cover (orbits, physics you computed, synced mechanisms)."""
+        pos is in the PARENT's space (world when there is no parent); rot is (pitch_x, roll_y, yaw_z) in degrees (a
+        single number = yaw); scale is a number or (x, y, z). Each one replaces that channel for the whole film
+        (earlier move / rotate calls on it are dropped). The functions run when the film is baked, after build() has
+        finished, so inside them you may read anything: other_node.world(t), node.anchor("x")(t), node.distance(t),
+        cam values... Use it for what the presets don't cover (orbits, physics you computed, linkages). Ready-made
+        mechanisms: s.cable(a, b), node.roll(r), node.attach(target), node.aim(target)."""
         from .track import FnTrack
         if pos is not None:
             self.pos = FnTrack(lambda t: v3(pos(t)))
@@ -180,7 +221,7 @@ class Node:
 
     def wobble(self, amp=2.0, freq=1.0, axis="y", t=0.0, dur=1e6):
         """Gentle rotational sway in degrees (boats, hovering, hanging lamps)."""
-        i = "xyz".index(axis)
+        i = "xyz".index(_check.choice(axis, "xyz", "wobble", "axis"))
         seed = (len(self.scene._nodes) * 0.377) % 10
 
         def f(tt):
@@ -243,6 +284,7 @@ class Node:
 
     # ------------------------------------------------------------------ appearance
     def color(self, c, t=0.0, dur=0.0, ease="inout"):
+        """Set the colour (a name, '#hex' or (r, g, b)); with t / dur it changes over time. Faces with paint= keep theirs."""
         rgb = np.array(lin(c)[:3])
         if dur <= 0 and t <= 0:
             self.col.set(rgb)
@@ -251,9 +293,30 @@ class Node:
         for ch in self.children:
             if getattr(ch, "inherit_color", False):
                 ch.color(c, t, dur, ease)
+        if self.__dict__.get("tint"):                # s.group(..., tint=True): the colour reaches every part
+            for ch in self._tinted():
+                if dur <= 0 and t <= 0:
+                    ch.col.set(rgb)
+                else:
+                    ch.col.to(rgb, t, dur, ease)
         return self
 
+    def _tinted(self):
+        """The parts a tint group's color() / glow() reach: every mesh below it that exists now, except lights,
+        people (a driver in a cab), nodes with inherit_color = False and what hangs under those."""
+        out, stack = [], list(self.children)
+        while stack:
+            ch = stack.pop()
+            if (ch.__dict__.get("inherit_color") is False or isinstance(ch, LightNode) or ch.is_overlay
+                    or type(ch).__name__ in ("Person", "PartNode")):
+                continue
+            if not getattr(ch, "inherit_color", False):         # (those already took it from their own parent)
+                out.append(ch)
+            stack.extend(ch.children)
+        return out
+
     def opacity(self, a, t=0.0, dur=0.0, ease="inout"):
+        """Opacity 0-1 (children follow); with t / dur it fades to that value."""
         if dur <= 0 and t <= 0:
             self.alpha.set(a)
         else:
@@ -269,6 +332,7 @@ class Node:
         return self
 
     def fade_out(self, t=0.0, dur=0.6, ease="in2"):
+        """Fade to invisible from t over dur seconds (children follow)."""
         self.alpha.to(0.0, t, dur, ease)
         return self
 
@@ -280,6 +344,7 @@ class Node:
         return self
 
     def hide(self, t=0.0):
+        """Switch off at t, instantly (children too). Chain with show(): n.hide(0).show(4).hide(9)."""
         self.vis.to(0.0, t, 0.0)
         return self
 
@@ -295,6 +360,7 @@ class Node:
         return self
 
     def pop_out(self, t=0.0, dur=0.3, ease="back_in"):
+        """Shrink away to nothing from t."""
         self.scl.fn(lambda u, start: start * max(1 - u, 1e-4), t, dur, ease)
         self.hide(t + dur)
         return self
@@ -316,7 +382,10 @@ class Node:
         return self
 
     def glow(self, value, t=0.0, dur=0.0, ease="inout"):
-        """Emission multiplier (1 = exact colour; >1 hotter)."""
+        """Emission multiplier (1 = exact colour; >1 hotter). On a s.group(..., tint=True) it reaches every part."""
+        if self.__dict__.get("tint"):
+            for ch in self._tinted():
+                ch.prop("glow", value, t, dur, ease)
         return self.prop("glow", value, t, dur, ease)
 
     def flicker(self, t=0.0, dur=1.0, lo=0.75, hi=1.0, freq=1.0):
@@ -364,9 +433,148 @@ class Node:
         return m[:3, :3] @ v3(local_point) + m[:3, 3]
 
     def anchor(self, name_or_point=(0, 0, 0)):
-        """Callable t -> world position; pass to labels, camera look/track, holds."""
-        p = self.anchors[name_or_point] if isinstance(name_or_point, str) else v3(name_or_point)
-        return lambda t: self.world(t, p)
+        """Callable t -> world position; pass to labels, camera look/track, holds, cable ends, attach / aim."""
+        if isinstance(name_or_point, str):
+            if name_or_point not in self.anchors:
+                _check.anchor(self.name, name_or_point, self.anchors)
+            p = self.anchors[name_or_point]
+        else:
+            p = v3(_check.point(name_or_point, "anchor", "point"))
+        f = lambda t: self.world(t, p)       # noqa: E731
+        f.node = self                        # (lets a cable know what it is tied to)
+        return f
+
+    # ------------------------------------------------------------------ mechanisms (see umbra/mech.py)
+    def distance(self, t, signed=False):
+        """Metres this node's origin has travelled (along its real path, world space) between 0 and t - an odometer.
+        signed=True counts travel against its own +Y (backing up) as negative. Use it inside drive() functions."""
+        from . import mech
+        ts, cum, cums = mech.odometer(self)
+        return float(np.interp(t, ts, cums if signed else cum))
+
+    def speed(self, t, signed=False):
+        """Speed of this node's origin at time t, m/s (signed=True: negative while it backs up)."""
+        from . import mech
+        ts, cum, cums = mech.odometer(self)
+        c = cums if signed else cum
+        h = mech.DT
+        return float((np.interp(t + h, ts, c) - np.interp(t - h, ts, c)) / (2 * h))
+
+    def roll(self, radius, axis="x", by=None, t=0.0):
+        """Turn about the node's own axle (local `axis`, "x" = what Mesh.wheel builds) by distance / radius from t on:
+        a wheel on a cart, a roller on a conveyor. by=None: the distance is what this node actually covers on the
+        floor below it (its vehicle's motion, turns and reversing included - forward rolls forward, backing up rolls
+        back); by=<Node>: that node's signed travel; by=<function t -> metres>: anything else (a winch drum paying
+        out cable_length(t)). It adds to the node's rotation, so give the wheel node no other spin; steer it with
+        yaw only. A negative radius turns it the other way."""
+        from . import mech
+        from .track import FnTrack
+        i = "xyz".index(axis)
+        R, t0 = float(radius), float(t)
+        state = {}
+
+        def ang(tt):
+            sig = (mech._sig(self), mech._sig(by) if hasattr(by, "matrix") else None)
+            if state.get("sig") != sig:
+                ts, a = mech.roll_table(self, R, axis, by)
+                state.update(sig=sig, ts=ts, a=a, a0=float(np.interp(t0, ts, a)))
+            if tt <= t0:
+                return 0.0
+            return float(np.interp(tt, state["ts"], state["a"])) - state["a0"]
+
+        def delta(tt):
+            d = np.zeros(3)
+            d[i] = ang(tt)
+            return d
+        if isinstance(self.rot, FnTrack):                  # rotation driven by a function: roll rides on top of it
+            old = self.rot
+            self.rot = FnTrack(lambda tt: old.at(tt))
+            self.rot._umbra_base = old.at
+            self.rot.f = lambda tt: old.at(tt) + delta(tt)
+        else:
+            self.rot.add(delta, 0.0, 1e9)
+        return self
+
+    def attach(self, target, offset=(0, 0, 0), t=None, out=None):
+        """Stay at `offset` (world metres) from a target - a Node, an anchor, a point or a function t -> point - from
+        t (None = the start) until out (None = the end; after out it stays where it was), without being parented:
+        it keeps its own rotation. A label post over a moving cart, a hook that follows a trolley, a dust cloud
+        following a truck. (To turn with the thing too, parent it instead: parent=node.)"""
+        from . import mech
+        f = mech.target_fn(target)
+        off = v3(offset)
+        t0 = 0.0 if t is None else float(t)
+        span = 1e6 if out is None else max(float(out) - t0, 1e-6)
+
+        def g(u, start):
+            tt = t0 + u * span
+            p = np.asarray(f(tt), dtype=float) + off
+            if self.parent is not None:
+                m = np.linalg.inv(self.parent.matrix(tt))
+                p = m[:3, :3] @ p + m[:3, 3]
+            return p
+        if not hasattr(self.pos, "fn"):                    # (position was driven by a function: this takes over)
+            self.pos = Track(self.pos.default)
+        self.pos.fn(g, t0, span, "linear")
+        return self
+
+    def aim(self, target, t=0.0, out=None, axis="+y", blend=0.0):
+        """Point the node's local `axis` ("+y" = its front, "-z" = the way a lamp or spot shines, "+z" = an upright
+        thing's top) at a target. A Node, an anchor or a function t -> point is FOLLOWED from t until out (None = the
+        end), re-aimed every frame (a searchlight on a runner, a turret, a camera head); blend = seconds to swing round
+        to it from the current heading. A fixed point (x, y, z) aims it ONCE, from where it stands at t (a lamp head
+        bolted on toward a spot): it then keeps that angle on its parent, and costs nothing per frame."""
+        from . import mech
+        from .track import FnTrack, Track
+        f = mech.target_fn(target)
+        t0 = float(t)
+        if isinstance(self.rot, FnTrack):
+            self.rot = Track(self.rot.default)
+        if not callable(target) and not hasattr(target, "world"):           # a fixed point: turn once
+            d = np.asarray(f(t0), dtype=float) - mech.origin(self, t0)
+            if self.parent is not None:
+                d = np.linalg.inv(self.parent.matrix(t0)[:3, :3]) @ d
+            cur = self.rot.at(t0) if self.rot.segs else self.rot.default
+            want = mech.aim_euler(d, axis)
+            want = cur + np.array([mech.wrap(a - b) for a, b in zip(want, cur)])
+            if t0 <= 0 and blend <= 0 and not self.rot.segs:
+                self.rot.set(want)
+            else:
+                self.rot.to(want, t0, max(float(blend), 0.0), "inout")
+            return self
+        span = 1e6 if out is None else max(float(out) - t0, 1e-6)
+        state = {}
+
+        def want(tt):
+            d = np.asarray(f(tt), dtype=float) - mech.origin(self, tt)
+            if self.parent is not None:
+                d = np.linalg.inv(self.parent.matrix(tt)[:3, :3]) @ d
+            return mech.aim_euler(d, axis)
+
+        def table():                                   # unwrapped over time, so it never spins round the long way
+            if "W" in state:
+                return state["ts"], state["W"]
+            g_ = mech.grid(self.scene)
+            ts = np.concatenate([[t0], g_[(g_ > t0) & (g_ < t0 + span)]])
+            if out is not None:
+                ts = np.append(ts, t0 + span)
+            W = np.degrees(np.unwrap(np.radians(np.array([want(float(x)) for x in ts])), axis=0))
+            if getattr(self.scene, "_prepared", False):
+                state.update(ts=ts, W=W)
+            return ts, W
+
+        def g(u, start):
+            tt = t0 + u * span
+            ts, W = table()
+            w = np.array([np.interp(tt, ts, W[:, j]) for j in range(3)])
+            w = w - (W[0] - (start + np.array([mech.wrap(a - b) for a, b in zip(W[0], start)])))     # line up with start
+            k = 1.0
+            if blend > 0:
+                k = min(1.0, (tt - t0) / blend)
+                k = k * k * (3 - 2 * k)
+            return start + (w - start) * k
+        self.rot.fn(g, t0, span, "linear")
+        return self
 
     def eff_alpha(self, t):
         a = float(self.alpha.at(t))
