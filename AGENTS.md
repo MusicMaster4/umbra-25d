@@ -24,11 +24,18 @@ python -m umbra render scenes/my_scene.py -q ultra       # only when asked for: 
 python -m umbra api trail                           # exact signature + docstring of anything (no Blender needed)
 python -m umbra api red | noir | kind | anchor | pose | wave   # every name you can pass: colours, eases, looks + fields,
                                                     #    materials, poses, acts, walk styles, kinds, anchors, helpers
-python -m umbra view car                            # ONE thing on its own: front/side/back/top + two 3/4 views, size,
-python -m umbra view model.glb --fit 1.2            #    anchors, parts, which way +Y is. Also FILE.py:FUNCTION key=value
+python -m umbra view car                            # ONE thing on its own: side/front/back/top + two 3/4 views, dimension
+python -m umbra view model.glb --fit 1.2            #    lines, triangles, anchors, parts, which way +Y is. Also FILE.py:FUNCTION k=v
+python -m umbra view props.py:plane --expect length=7.25 span=10.67 height=2.2   # real sizes -> OK / MISMATCH (2 %)
+python -m umbra view props.py:plane --against refs/plane.png --side side --box X0,Y0,X1,Y1   # silhouette vs picture:
+                                                    #    overlap % + WHERE it differs (--side top|front too; --facing left)
+python -m umbra view props.py:plane --zoom nose,1.5  # close-up (part, anchor[,half size] or box); --tile side = one view big
+python -m umbra trace refs/plane.png --length 7.25 --flip [--profile 20]   # picture -> outline or stations in metres
 python -m umbra inspect models/truck.glb            # what is inside a model file: size, parts, clips, a paste line (no GPU)
 python -m umbra check out/my_scene.mp4              # flicker meter for a finished video (render runs it for you)
 ```
+
+Run from the repo root (`No module named umbra` elsewhere: `pip install -e .` once in the repo, then any folder works).
 
 Four qualities, one flag (`-q`, on `render`, `sheet` and `still`): `preview` to see that the film moves as written,
 `normal` (the default) to deliver, `premium` and `ultra` only when the user asks for them. `sheet` takes 5-15 s:
@@ -119,37 +126,75 @@ glow_size dof miniature vignette grain aberration motion_blur exposure text text
 
 ## Geometry
 
-One-liners (return a Node): `s.box(size, at)` `s.cyl(r, h, at)` `s.sphere(r, at)` `s.plane(size, at)`
-`s.extrude(pts2d, h, at)` `s.lathe([(radius, z), ...], at)` `s.rock(r, at, seed)`.
-
-Composite shapes: build a `Mesh`, add primitives, `s.add(mesh, ...)` → **one** object.
+Anything with a curved or characteristic shape (vehicles, aircraft, boats, bottles, instruments, animals) is built
+with the **shaped operators** of `Mesh`, not from boxes. `python -m umbra api body` (wing, slab, Surface...) gives every
+option; `tests/shapes.py` has one of each (`view tests/shapes.py:jet`, `:hatchback`, `:tower`). A real thing: see
+**Modelling a real object**.
 
 ```python
 m = Mesh()
-m.box((2, 1, .1), at=(0, 0, .75))            # centred on `at` (bottom=True to sit on it); sizes are full widths;
-                                             # bevel=0.03 chamfers the edges (upholstery, machined parts)
-m.cyl(.05, .75, at=(.9, .4, 0))              # cyl/cone/extrude/lathe: base at `at`, along +Z (cyl centered=True
-                                             # centres it; r2= top radius); capsule(r0, r1, len) hangs DOWN from `at`
-m.sphere(.3, at=(0, 0, 1), scale=(1, 1, .5), seg=24); m.tube([(0,0,0), (1,0,1), (2,0,1)], r=.03, r_end=.01)
-m.loft([ring0, ring1, ...]); m.terrain(size, res, height=lambda x, y: ...); m.array(part, 5, step=(.4, 0, 0))
-gate = s.add(m, at=(0, 3, 0), rot=30, color="#777", mat="clay")
+m.body([(-3.3, .14, .34, 1.3), dict(at=0, w=1.15, h=1.2, z=1.2, shape="round"), (3.1, .6, .4, 1.2)], nose=.3)
+    # skin through sections (at, w, h, z[, shape]) along +Y (nose = largest at): fuselages, car bodies, boilers, fish.
+    # shape "ellipse" | "round" | "box" | "diamond" | power; top= / bottom= per half; sharp=True; floor= / ceil= clip
+    # flat; nose= / tail= domes; axis="z" stands it up (bottles)
+m.wing((.25, 1.55, .6), span=5, chord=1.6, tip_chord=1.07, dihedral=7, mirror=True)    # NACA airfoil; root = LEADING
+    # edge, chord runs back along -Y, span out +X; sweep= twist= thickness=; vertical=True: fins, rudders, keels,
+    # prop blades; sections=[(span_pos, chord, le_y, z), ...] for a cranked planform
+m.hull(6, 2.1, .9, .35, stern="round")      # length beam depth draught; z=0 of `at` is the WATERLINE; bow= fullness=
+m.slab(side_outline, 1.7, bulge=.12)        # a side view (y, z) given its width across x, centred; axis="y" front view,
+                                            # "z" plan; bevel= round= bulge= soften the edges; holes=
+m.lathe([(0, 0), (.33, 0, "corner"), (.35, .55), (.12, 1.25, "corner"), (0, 1.25)], curve=True)   # smooth spline
+                                            # through the points, up +Z; rot=(-90, 0, 0) points it along +Y (a spinner)
+m.extrude(plan_outline, .05, round=.02)     # plan pushed up +Z with rounded (round=) / chamfered (bevel=) rims
+m.panel([(0, .8, .3), (0, -1, .3), (0, .8, 2.4)], billow=.14)   # sail, awning, flag, tarp: 3-4 corners, bellied
+m.sweep(profile2d, path3d, closed=False)    # a section along a path, mitred: trim, rails, bumpers, cornices; scale=fn
+m.lattice([leg0, leg1, leg2, leg3], bays=14, pattern="x")   # bracing between curved / tapering chords: towers, jibs
+m.wheel(.31, .19, kind="car")               # CENTRED on at, axle along x, outer face +x (left wheels: rot=180);
+                                            # "car" (sidewall, dished rim) "rail" (flange, spokes=, crank=) "wire"
 ```
 
-For things the kit lacks (all closed shells, so outlines and shading come out right; `python -m umbra api <name>`):
+2D helpers (plain lists of tuples, feed any operator): `curve(pts, closed=True)` smooth curve through the points
+(`(x, y, "corner")` stays sharp) · `fillet(pts, r)` round corners · `arc_pts(c, r, a0, a1, n)` · `mirror_pts(half, "x")`
+whole outline from one half · `notch(outline, centre, r)` wheel arch · `rounded_rect(cx, cy, w, h, r)`.
+
+**Join parts on the surface, paint on the skin.** `sk = m.skin()` right after a body / lathe / hull / wing
+(`m.skin(-2)` the one before) measures and paints in the shape's own stations (`at`) and heights:
 
 ```python
-m.truss((0,0,0), (0,0,15), width=1.6)        # lattice beam a -> b: section="square"|"triangle"|"flat", bays=,
-                                             # chord= / lace= radii, pattern="zigzag"|"x"|"none" - masts, jibs, pylons
-m.wheel(.3, .2)                              # tyre + hub + bolts CENTRED on `at`, axle along x (rolls along +Y); spokes=8
-m.torus(.5, .05, arc=90)                     # ring centred on `at` around +Z (arc < 360: a pipe elbow)
-m.arc(r, angle, width, h, start=0)           # flat curved band, base on `at`; width >= 2r = pie slice, 360 = washer
-m.wedge((w, d, h))                           # ramp, base on `at`, rising toward +Y
-m.prism(pts2d, length, axis="x")             # a profile pushed along an axis, centred (I-beams, rails, gutters)
-m.frame((w, h), bar=.06, bottom=False)       # hollow upright rectangle, bottom on `at` (window; no bottom = gantry)
-m.pipe(points, r, bend=.2)                   # pipe through points with rounded corners (rails, roll cages)
-m.poly(verts, faces)                         # raw polygons;  m.mirror("x") adds the mirror image of what is there
-m.radial(part, 6, r=.1)                      # n copies round the z axis (fins, spokes, chairs round a table)
-m.size(); m.bounds()                         # (x, y, z) extent; (lo, hi) corners (zeros for an empty Mesh)
+sk = m.skin()
+x, y, z = sk.point(1.55, height=.67, side=1)    # ON the skin; or angle=deg (90 = top) / across=x; out=-.01 sinks a root
+sk.top(2.0); sk.side(2.0, height=1.1); sk.width(2.0); sk.height(2.0); sk.normal(2.0, angle=90); sk.range()
+sk.row(3, -.1, 1.2, height=1.6, size=(.5, .3), side=0, paint=GLASS)   # n rounded windows, centres from at=a to b
+sk.band(1.2, 2.1, 1.53, None, side=0, paint=GLASS)                      # stations a..b, heights lo..hi (None = edge)
+sk.patch(fillet(door_pts, .05), side=-1, paint=RED); sk.line(door_pts, .015, closed=True, paint="#222")
+m.decal(rounded_rect(.6, .64, .32, .14), view="+y", paint="#fff", emit=1)   # projected decal, any faces (slabs)
+k = m.mark(); m.cyl(...); m.paint_where(lambda x, y, z: z < .3, DARK, since=k)   # recolour whole faces by position
+```
+
+- `body`, `wing`, `slab`, `hull`... exist only as **Mesh methods** (`Mesh().body(...)`): a bare `body(...)` is a
+  NameError, and `umbra.body` / `from umbra import body` is the module of the human figures, not the operator.
+- Decals paint only faces that exist when called (add them before parts that must stay clean, or `since=m.mark()`) and
+  hover 3.5 mm (+2.5 mm per overlapping decal) off the faces, so they never flicker (a part laid on the skin over
+  one hides it). `paint_where` colours whole faces: its edge follows the mesh - crisp shapes are skin decals.
+- Angles (`by="angle"`) run round the section centre; on a body with `floor=` / `ceil=` round the middle of what is
+  drawn, so angle bands stay clean there too. `band(a, b, by="angle")` with no bounds wraps all the way round.
+
+Primitives, for things that ARE boxes, cylinders and rods. One-liners (return a Node): `s.box(size, at)` `s.cyl(r, h,
+at)` `s.sphere(r, at)` `s.plane(size, at)` `s.extrude(pts2d, h, at)` `s.lathe([(radius, z), ...], at)` `s.rock(r, at,
+seed)`. On a Mesh (then `s.add(mesh, ...)` → **one** object):
+
+```python
+m.box((2, 1, .1), at=(0, 0, .75))            # centred on `at` (bottom=True to sit on it); full widths; bevel=0.03
+m.cyl(.05, .75, at=(.9, .4, 0))              # cyl/cone/extrude/lathe: base at `at`, along +Z (centered=True, r2= top);
+                                             # capsule(r0, r1, len) hangs DOWN from `at`
+m.sphere(.3, at=(0, 0, 1), scale=(1, 1, .5), seg=24); m.tube([(0,0,0), (1,0,1), (2,0,1)], r=.03, r_end=.01)
+m.loft([ring0, ring1, ...]); m.terrain(size, res, height=lambda x, y: ...); m.array(part, 5, step=(.4, 0, 0))
+m.truss((0,0,0), (0,0,15), width=1.6)        # straight lattice beam a -> b (curved / tapering: lattice above)
+m.torus(.5, .05, arc=90)                     # centred, round +Z;  arc / wedge / frame: base on `at`
+m.arc(r, angle, width, h); m.wedge((w, d, h)); m.prism(pts2d, length, axis="x"); m.frame((w, h), bar=.06)
+m.pipe(points, r, bend=.2); m.poly(verts, faces); m.mirror("x")
+m.radial(part, 6, r=.1); m.size(); m.bounds()  # n copies round z; (x, y, z) extent; (lo, hi) corners
+gate = s.add(m, at=(0, 3, 0), rot=30, color="#777", mat="clay")
 ```
 
 Primitive kwargs: `rot=`, `paint="#hex"` (per-part colour), `emit=1` (that part glows; `normal`/`preview` treat
@@ -157,6 +202,64 @@ emit as on/off at 0.5, EEVEE as a strength - set brightness with the node's `glo
 `s.add(mesh, at, rot, scale, color, mat, parent, alpha, glow, shadow=True|False, ink=True|False)`.
 Materials: `clay` (lit, default) `satin` `gloss` `metal` `glass` `water` · `flat` (unlit, glows — subjects) ·
 `fill` (unlit, no glow). Model files (`.glb` …): see **Imported models**.
+
+## Modelling a real object
+
+1. **Facts.** Real dimensions (maker, spec sheet, Wikipedia) and a side elevation plus a top or front view - best a
+   3-view drawing or silhouette on a plain background (Wikimedia Commons "<name> 3-view"; public domain / CC0). Fetch it next to the scene:
+   `curl -L -A "umbra" -o scenes/refs/x.png "https://commons.wikimedia.org/wiki/Special:FilePath/<File_name.png>"`
+   (an SVG: add `?width=1600`). Write the dimensions and the source into the prop: `node.expect(length=, span=,
+   height=, src="...")` - `lint` then warns `size?` whenever the model drifts.
+2. **Trace, don't eyeball.** `python -m umbra trace x.png --box X0,Y0,X1,Y1 --length L` (or `--scale x0,y0,x1,y1=M`
+   between the ends of a printed dimension arrow) prints the outline in metres; `--profile 20` prints (station, bottom,
+   top) per station for `body()` - from a side view heights, from a top view (`--vertical` if it stands up) widths.
+   `--flip` when the front points left. Pixel coordinates: Read the picture, then refine with the printed `subject px`
+   box. Heights start at the bottom of what was traced (after `--ground ROW`, add that row's height above the ground).
+   LOOK at `out/trace_<name>.jpg`, and compare the printed aspect with the real one: a different aspect means a bad
+   crop, a stretched scan or a dimension measured from elsewhere (a tilted ground line) - find out which.
+3. **Big masses first**, one operator per real part, numbers from the trace: fuselage / car body / hull = `body` or
+   `slab`/`hull`; wings, fins, blades = `wing`; turned parts = `lathe(curve=True)`; a traced flat part (a fin, a
+   bracket) = `slab(outline)`. Attach each part ON the other's surface with `sk.point(...)` (a wing root at the belly,
+   a mast on the deck), never at a guessed z.
+4. **Compare.** `view ... --expect ...` until every line is OK, then `--against` for the side AND the top (or front):
+   aim for 90 %+ overlap; fix the first `where` line (the largest difference), rerun, repeat. The top / front check is
+   NOT optional (a side trace alone gives bloated plans): no such drawing -> `view --tile top` / `front` against a photo by eye, widths against the published width / track.
+5. **Then details**: skin decals (glass, doors, stripes), `sweep` trim, `wheel(kind=)`; check with `view --zoom`.
+6. **Budget**: `view`'s `triangles` line (heaviest parts listed); a prop rarely needs over 20-50 k: lower `seg=` /
+   `rings=` (body), `steps=` / `n=` (wing), `seg=` (lathe, wheel), `bays=` (lattice).
+7. **In the film**: `still` it in the scene's look. **Big things (> ~10 m) need `look = NOIR.but(fade=(60, 120))`
+   or more** - the default fade (14, 34) dissolves everything beyond 14 m from the origin into the background.
+   **Small things (< ~2 m) need `NOIR.but(dof=None)`** (or a high f-number): the default f/2.8 blurs a 1 m object.
+
+```python
+# Piper PA-28 Warrior (scenes/12_model_from_reference.py, reference scenes/refs/pa28_warrior.png, public domain):
+#   trace scenes/refs/pa28_warrior.png --box 270,1812,1405,2275 --ground 2180 --scale 269,1794,1400,1794=7.254 \
+#         --flip --profile 20          (the 23' 9.6" arrow's ends = the scale)
+FUSELAGE = [(-3.30, .14, .64, .98), (-2.0, .68, .39, 1.19), (0.0, 1.15, .14, 1.33), (.95, 1.18, .10, 1.44),
+            (2.10, 1.10, .13, 1.01), (3.15, .62, .45, .88)]          # (at, width from the top view, bottom, top)
+m = Mesh()
+m.body([dict(at=a, w=w, h=t - b, z=.5 + (b + t) / 2, shape="round") for a, w, b, t in FUSELAGE], rings=40)
+sk = m.skin()
+sk.band(1.2, 2.08, 1.53, None, side=0, paint=GLASS)                          # windscreen
+root = sk.point(1.55, height=.67, side=1)                                    # wing root ON the belly
+m.wing((.25, 1.55, root[2]), sections=[(0, 1.6, 0, 0), (2.4, 1.6, 0, .29), (4.99, 1.07, -.22, .61)], mirror=True)
+m.slab([(y, .5 + z) for y, z in FIN_TRACED], .1, round=.03)                 # the fin: the traced outline itself
+plane = s.add(m, color="#e8e6e0").expect(length=7.25, span=10.67, src="Piper POH 1976")
+# view ...:warrior --against scenes/refs/pa28_warrior.png --side side --box 270,1812,1405,2275   -> 90 %
+# view ...:warrior --against ... --side top --rotate 90 --box 60,195,1240,1850                   -> 87 %
+```
+
+Pitfalls the tools' authors hit:
+- A sheet with several views or dimension lines: always `--box` (trace and `--against`). With `--rotate`, `--box` is in
+  the TURNED picture's pixels (turning 90: original (x, y) -> (y, W - x)). A box edge or `--ground` cut across a line
+  drawing's outline can leave it open and unfilled (the check image shows only lines tinted): move the cut.
+- Light grey dimension / extension lines touching the subject get traced as spikes: tighten `--box`, `--ground ROW`
+  (also for ground shadows under photos), or read past those stations. Read past stations where another part (a fin,
+  the wing, the gear) is inside the outline: the trace sees one silhouette.
+- `--against` mirrors the model when that fits better (it says so); pass `--facing left|right` if it guesses wrong.
+  A `where` line may be a part the drawing leaves out (a propeller). `view` hints that a thing faces X only when it is
+  mirror-symmetric front-to-back and not left-to-right; a thing reaching below its origin stands on its lowest point there.
+- A photo has perspective (the near end looks bigger): prefer drawings, else a far photo with a long lens.
 
 ## Imported models
 
@@ -308,10 +411,12 @@ barrel plant bottle glass plate candle` · `lamp(kind="pendant|floor|desk|street
 architecture: `room(size, h, walls="nw", doors=[("n", offset_from_centre, width)], windows=[...], floor=)` (leave out
 walls facing the camera) · `wall(a, b, h, openings=[(centre_dist, width, bottom, top)])` `stairs` `fence(pts)`
 `building(size, h, lit=0.3)` `city(blocks, block, street, heights, lit)` `road(pts, w)`
-vehicles (face +Y): `car(kind="sedan|van|truck|police|taxi", lights=True)` (anchors `front rear roof`) · `airliner`
-(`nose tail engine_l engine_r`) · `cabin(rows)` (→ `.seat(row, col)`, `.seat_h`) · `helicopter` (→ `.rotor`; `nose
-cabin tail`) · `boat(kind="fishing|ship|sail")` (`bow stern deck foredeck aft_deck helm`; `.deck_z`) · `train(cars)`
-· `rocket(h)` stands along **+Z** (`nozzle tip`; use `follow(forward="z")`)
+vehicles (face +Y, real proportions - each kind names its real class in `api <name>`):
+`car(kind="sedan|hatch|suv|pickup|van|truck|police|taxi", lights=False)` (anchors `front rear roof center`) ·
+`airliner(kind="narrow|wide|jumbo|regional", length=, span=, engines=)` in flight, origin on the fuselage axis (`nose
+tail engine_l engine_r wing_l wing_r`) · `cabin(rows)` (→ `.seat(row, col)`, `.seat_h`) · `helicopter` (→ `.rotor`;
+`nose cabin tail`) · `boat(kind="fishing|ship|sail", length=)` (`bow stern deck foredeck aft_deck helm masthead`;
+`.deck_z`) · `train(cars)` · `rocket(h)` stands along **+Z** (`nozzle tip`; use `follow(forward="z")`)
 nature: `tree(kind="round|pine|palm|bare")` `forest(n, area)` `rocks` `terrain(size, res, height=fn)`
 `mountain(r, h, plateau)` (both set `s.ground_z(x, y)`) `cloud` `clouds(n, area, z)` `water(size, waves=0.5)`
 `sky(horizon, glow=)` `sky_disc(at, r, color)` `stars()`

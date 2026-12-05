@@ -47,10 +47,11 @@ _seen_warn = set()
 GPU_BACKEND = os.environ.get("UMBRA_GPU_BACKEND")      # "vulkan" | "opengl" | None = Blender's default (--gpu-backend)
 
 
-def run_blender(args, on_line=None, quiet=True):
-    """Run one headless Blender job. Returns (returncode, umbra_lines, error_text)."""
+def run_blender(args, on_line=None, quiet=True, entry=None):
+    """Run one headless Blender job (entry: the script Blender runs, default umbra/_entry.py). Returns (returncode,
+    umbra_lines, error_text)."""
     cmd = [find_blender(), "-b", *(["--gpu-backend", GPU_BACKEND] if GPU_BACKEND else []), "--factory-startup",
-           "--python-exit-code", "3", "--python", ENTRY, "--", json.dumps(args)]
+           "--python-exit-code", "3", "--python", entry or ENTRY, "--", json.dumps(args)]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     lines, err, in_err, tail = [], [], False, []
     for line in p.stdout:
@@ -764,6 +765,35 @@ def cmd_doctor(a):
 
 
 MODEL_EXTS = (".glb", ".gltf", ".obj", ".fbx", ".stl")
+VIEW_HELP = """One thing on its own, to check that it is shaped like the real one.
+
+  python -m umbra view airliner                          # the sheet: side, front, back, top (orthographic, cropped tight,
+                                                         # dimension lines + scale bar each), 3/4 front-left and back-right
+  python -m umbra view props.py:guitar scale=1.0         # your prop function (key=value = its arguments)
+  python -m umbra view car --tile side                   # one view, full size -> out/view_car_side.jpg
+  python -m umbra view car --zoom wheel_fl               # close-up of a part / an anchor (nose,1.5) / a box x0,y0,z0,x1,y1,z1
+  python -m umbra view airliner --expect length=70.66 span=64.4 height=19.4      # real dimensions -> OK / MISMATCH lines
+  python -m umbra view props.py:loco --against ref/loco_side.png --side side     # silhouette vs a reference picture
+
+Studio light (default): light clay, outlines and creases drawn, a key / fill / rim light from each view's camera,
+so form defects show (a wing that does not reach the fuselage, a wheel sunk in the body). `--look noir` etc.: the
+thing as a film shows it. The printout has its size, origin, anchors, parts, handles, `triangles N` (with the five
+heaviest parts; over 150 000 is heavy for a prop: lower seg= / stations) and the dimension check.
+
+Declare the real dimensions in the prop itself, so `lint` warns whenever the model drifts from them:
+    g.expect(length=70.66, span=64.4, height=19.4, src="https://...")     # returns the node
+    g.expect(wheelbase=(2.70, "axle_f-axle_r"), rotor=(13.0, "rotor:x"))  # anchors / parts
+
+--against PICTURE --side side|front|top|back [--facing left|right] [--box x0,y0,x1,y1]: the picture's subject is cut
+out (transparent PNG: alpha; otherwise everything far from the median border colour, holes filled - dark on light
+and light on dark both work), the model's silhouette in that view is scaled onto the subject's box on its long side,
+standing on the box's bottom edge (top view: centred), mirrored when that fits clearly better (or as --facing says).
+It prints the aspect ratios, the overlap (IoU %) and where they differ most (model missing / extra mass in a 3 x 3
+grid over the box, the top and bottom edges column by column, overall extents), and writes one image: the picture
+with the model's outline in red, beside the model with the picture's outline in cyan. A good match: IoU 90 %+,
+aspect within 5 %. Use a true side elevation (drawing, or a photo from far away with a long lens): perspective in a
+close photo makes ends look smaller.
+"""
 _VIEW_SCENE = '''"""Written by `python -m umbra view` to show one thing on its own. Safe to delete."""
 import importlib.util
 import os
@@ -792,16 +822,18 @@ def make(s):
 
 
 class View(Scene):
-    duration = 6
+    duration = {duration}
     check_clipping = False
     check_zfight = False
+    ground = {ground!r}
+    size = {size!r}
 
     def __init__(self, *a, **kw):
-        type(self).look = _view.fitted_look({look!r}, make)
+        type(self).look = _view.fitted_look({look!r}, make, against={against!r})
         super().__init__(*a, **kw)
 
     def build(s):
-        _view.stage(s, make, title={title!r}, figure={figure!r})
+        _view.stage(s, make, title={title!r}, figure={figure!r}, opts={opts!r})
 '''
 
 
@@ -860,24 +892,78 @@ def cmd_view(a):
     kind, body, title, stem = _view_target(a)
     if extra:
         title += " " + " ".join(f"{k}={v!r}" for k, v in extra.items())
+    from . import refcheck
+    try:
+        refcheck.parse_expect(a.expect or [])                  # a typo is said here, before Blender starts
+    except ValueError as ex:
+        sys.exit(f"umbra: view: {ex}")
+    box = None
+    if a.against:
+        if not os.path.isfile(a.against):
+            sys.exit(f"umbra: view: --against: no such picture {a.against}")
+        if a.tile or a.zoom:
+            sys.exit("umbra: view: --against compares the whole thing in one view (--side); leave out --tile / --zoom")
+        if a.box:
+            try:
+                box = [float(v) for v in a.box.split(",")]
+                assert len(box) == 4 and box[2] > box[0] and box[3] > box[1]
+            except (ValueError, AssertionError):
+                sys.exit(f"umbra: view: --box {a.box}: give x0,y0,x1,y1 in pixels of the picture (top-left origin, x1 > x0, y1 > y0)")
+    elif a.side != "side" or a.facing or a.box or a.rotate:
+        sys.exit("umbra: view: --side / --facing / --box / --rotate go with --against PICTURE")
+    studio = a.look_name == "studio"
+    against = a.side if a.against else None
+    tiles = [a.tile] if a.tile else list(VIEW_TILES)
+    opts = dict(tiles=tiles, studio=studio, colors=bool(a.colors), zoom=a.zoom, against=against, expect=list(a.expect or []))
     d = _outdir(a)
     tmp = os.path.join(d, ".frames")
     os.makedirs(tmp, exist_ok=True)
     scene = os.path.join(tmp, f"view_{stem}.py")
+    n = 3 if against else len(tiles)
     with open(scene, "w", encoding="utf-8") as fh:
-        fh.write(_VIEW_SCENE.format(root=ROOT, extra=extra, body=body, look=a.look_name, title=title, figure=not a.no_figure))
-    out = os.path.abspath(a.out or os.path.join(d, f"view_{stem}.jpg"))
+        fh.write(_VIEW_SCENE.format(root=ROOT, extra=extra, body=body, look=a.look_name, title=title, figure=not a.no_figure,
+                                    duration=n, ground=not against, size=(1920, 1080), against=bool(against), opts=opts))
+    tag = (f"_against_{a.side}" if against else f"_{a.tile}" if a.tile else "") + ("_zoom" if a.zoom else "")
+    out = os.path.abspath(a.out or os.path.join(d, f"view_{stem}{tag}.jpg"))
+    scale = a.scale if a.scale else (1.5 if a.tile else 1.0)
     t0 = time.time()
-    rc, lines, err = run_blender({"mode": "sheet", "scene": scene, "cls": "View", "times": [k + 0.5 for k in range(6)], "n": 6,
-                                  "range": None, "out": out, "cols": 3, "scale": a.scale, "engine": a.engine, "quality": a.quality,
-                                  "stamp": False, "tmp": os.path.join(tmp, f"view_{stem}_sheet")})
+    rc, lines, err = run_blender({"mode": "view", "scene": scene, "cls": "View", "n": n, "out": out, "scale": scale,
+                                  "engine": a.engine, "quality": a.quality, "width": a.width, "against": os.path.abspath(a.against) if a.against else None,
+                                  "box": box, "facing": a.facing, "rotate": a.rotate, "tmp": os.path.join(tmp, f"view_{stem}_tiles")})
     if rc != 0:
         _fail(err)
     info = next((json.loads(ln[len("UMBRA_VIEW "):]) for ln in lines if ln.startswith("UMBRA_VIEW ")), None)
     print(out)
     if info:
         _print_view(info, kind)
+    ag = next((json.loads(ln[len("UMBRA_AGAINST "):]) for ln in lines if ln.startswith("UMBRA_AGAINST ")), None)
+    if ag:
+        _print_against(ag)
     print(f"({time.time() - t0:.0f}s)")
+
+
+VIEW_TILES = ("side", "front", "back", "top", "34", "34b")
+
+
+def _print_against(r):
+    b = r["box"]
+    print(f"picture {r['picture']}  {r['size'][0]} x {r['size'][1]} px, subject box ({b[0]}, {b[1]}) - ({b[2]}, {b[3]})  [{r['how']}]")
+    rel = (r["model_ratio"] - r["pic_ratio"]) / max(r["pic_ratio"], 1e-9)
+    across = "length" if r["side"] in ("side", "top") else "width"
+    print(f"aspect  height/{across}: picture {r['pic_ratio']:.3f}  model {r['model_ratio']:.3f}  ({rel * 100:+.1f} %)"
+          + ("   MISMATCH (over 5 %)" if abs(rel) > 0.05 else ""))
+    print(f"overlap {r['iou'] * 100:.1f} % IoU  (fitted on the {r['fit']}"
+          + ("" if r.get("anchor") in (None, "bottom", "centre") else ", lined up on the TOP of the box: it fits better - "
+             "something under the thing is missing from the picture or the model")
+          + "; model " + ("mirrored" if r["mirrored"] else "not mirrored")
+          + f" - {r['why']}; the other way round {r['other_iou'] * 100:.1f} %)"
+          + ("" if r["front_right"] is None else f"; the picture's front is on the {'right' if r['front_right'] else 'left'}"))
+    if r["where"]:
+        print("where   (biggest differences first; the left half of the image is the picture with the model's outline in red)")
+        for w in r["where"]:
+            print("        - " + w)
+    else:
+        print("where   no region differs by more than about 1.5 % of the box")
 
 
 def _print_view(v, kind):
@@ -899,8 +985,26 @@ def _print_view(v, kind):
               + (" ..." if len(v["objects"]) > 12 else ""))
     if v.get("count", 1) > 1:
         print(f"note    the function returned no Node: these are the {v['count']} things it added. Return one Node (a s.group()) to move it as one.")
+    if v.get("zoom"):
+        zl, zh = v["zoom_box"]
+        print(f"zoom    {v['zoom']}: x {zl[0]:.2f}..{zh[0]:.2f}  y {zl[1]:.2f}..{zh[1]:.2f}  z {zl[2]:.2f}..{zh[2]:.2f}")
+    tri = v.get("triangles", 0)
+    print(f"triangles {tri:,}" + ("   (" + ", ".join(f"{k} {n:,}" for k, n in v["per_part"]) + ")" if v.get("per_part") else "")
+          + ("   - heavy for a prop: reduce seg= / stations" if tri > 150_000 else ""))
+    bad = 0
+    for e in v.get("expect", []):
+        for r in e["rows"]:
+            from .refcheck import row_text
+            bad += not r["ok"]
+            print(("dims    " if r["ok"] else "MISMATCH ") + row_text(r).replace("  MISMATCH", "")
+                  + ("" if e["src"] == "--expect" else f"   [{e['src']}]"))
+    if bad:
+        print(f"MISMATCH {bad} dimension(s) off by more than 2 % (2 cm at least): fix the model, not the number")
     hints = []
-    if sz[0] > 1.25 * sz[1] and sz[0] > 0.2:
+    # wider than long is not enough to say it faces X (an aircraft's span is often more than its length): only when
+    # it is mirror-symmetric front-to-back (about the XZ plane) and not left-to-right (about the YZ plane)
+    mx, my = v.get("mirror") or (1.0, 1.0)
+    if sz[0] > 1.25 * sz[1] and sz[0] > 0.2 and my >= 0.9 and mx < my - 0.08:
         if kind == "model":
             hints.append("it is longer across X than along Y as shown here: if it has a nose it probably points along X. Say where "
                          "the nose points IN THE FILE with forward='+x' or '-x' (in s.model, and here: view FILE forward=+x) - it is "
@@ -909,13 +1013,210 @@ def _print_view(v, kind):
             hints.append("it is longer across X than along Y: if it has a nose it probably faces +X or -X - build it turned 90 "
                          "degrees (look at the FRONT and RIGHT SIDE tiles) so that it faces +Y like everything in umbra")
     if lo[2] < -0.01:
-        hints.append(f"it reaches {-lo[2]:.2f} m below its origin: placed with at=(x, y) that part is under the floor")
+        hints.append(f"it reaches {-lo[2]:.2f} m below its origin: placed with at=(x, y) that part is under the floor "
+                     "(the views stand it on its lowest point; the dashed line marks z = 0)")
     elif lo[2] > 0.05 and kind != "prop":
         hints.append(f"its lowest point is {lo[2]:.2f} m above its origin: placed with at=(x, y) it floats")
     if kind == "model" and (sz[2] > 50 or max(sz) < 0.05):
         hints.append("its size looks like the file's own units, not metres: pass fit=<height in m> to s.model (--fit here)")
     for h in hints:
         print("hint    " + h)
+
+
+TRACE_HELP = """\
+Turn a reference picture into numbers for a model: the subject's outline as a closed polygon in metres (paste it into
+extrude / slab / a lathe profile), or its upper and lower edge at stations along the length (--profile: heights and
+centres for m.body() from a side view, widths from a top view). Never place outline points by eye.
+
+Works on side elevations, blueprints, plan views, silhouettes, line drawings (thin dark lines on white, hollow: the
+region the outer line encloses is filled; small gaps in it are closed), transparent PNGs and photos on a plain
+background. The subject = everything clearly away from the median colour of the picture's border (or the alpha
+channel); a thin drawn ground line is cut away, and only the largest connected part is kept (text, dimension arrows,
+specks go). It prints the subject's pixel box and aspect ratio - check them against the real dimensions - and writes
+out/trace_<name>.jpg: the picture with the traced outline (red, numbered points), holes (orange), the subject's box
+(green), what counted as the subject (tinted blue) and the origin with metre ticks (yellow). LOOK AT IT.
+
+Scale (one of them; none = units are fractions of the length):
+    python -m umbra trace car_side.png --length 4.44                  # the subject's extent along the picture's horizontal
+    python -m umbra trace guitar.png --height 1.02                    # ... or along its vertical
+    python -m umbra trace plan.png --scale 120,880,1460,880=12.5      # two pixels (x0,y0,x1,y1) 12.5 m apart (a scale bar)
+Placement:
+    --origin bottom-centre (default) | bottom-left | centre;  y is up, x to the picture's right
+    --flip    mirror left-right (x to the picture's LEFT: a car drawn facing left comes out facing +x)
+What to print:
+    --points 64                      about this many outline points (default 48; sharp corners kept, pixel steps dropped)
+    --profile 16                     instead: (station, bottom, top) at 16 stations, and (at, size, centre) for m.body()
+    --profile 16 --vertical          stations up the picture instead: (station, left, right) - a guitar standing up
+    --holes [0.01]                   also inner holes over 1 % of the subject's area (windows; default 0.5 %)
+Pictures that need help:
+    --box 20,20,1490,440             trace only this region (pixels from the top-left; a sheet with several views)
+    --rotate 270                     turn the picture counter-clockwise first (a plan view drawn nose-up)
+    --threshold 0.4                  how far from the background a pixel must be to count: 0-1, the mean R/G/B difference
+                                     (0 = the background itself, 1 = black on white; default 0.07). Lower (0.03) for faint
+                                     lines or a subject close to the background colour; higher to drop JPEG noise, shadows
+                                     and faint grey scan / construction lines (a mid-grey line on white is ~0.4-0.5 away)
+    --invert                         the subject has the border's colour and is enclosed by something else
+    --ground 712 | none              cut away everything below pixel row 712 (a ground shadow) | keep a drawn ground line
+    --close 4                        close gaps up to ~2 x 4 px in a line drawing's outline (default: decided)
+    --keep-all                       keep every part, not just the largest (printed as `parts`)
+
+Use a true elevation / plan (a drawing, or a photo from far away with a long lens): perspective makes the ends small.
+"""
+
+
+def cmd_trace(a):
+    """A reference picture -> outline / profile / holes in metres, and a check image."""
+    pic = a.picture
+    if not os.path.isfile(pic):
+        sys.exit(f"umbra: trace: no such picture {pic}")
+    if not pic.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".tga")):
+        sys.exit(f"umbra: trace: {pic} is not a picture Blender reads (give a .png or .jpg; for an .svg export a PNG first)")
+
+    def quad(s, what):
+        try:
+            v = [float(x) for x in s.split(",")]
+            assert len(v) == 4
+            return v
+        except (ValueError, AssertionError):
+            sys.exit(f"umbra: trace: {what} {s}: give x0,y0,x1,y1 in pixels of the picture (top-left origin)")
+    n_scale = sum(x is not None for x in (a.length, a.height, a.scale))
+    if n_scale > 1:
+        sys.exit("umbra: trace: give one of --length, --height, --scale")
+    kind = m = px = None
+    if a.length is not None:
+        kind, m = "length", a.length
+    elif a.height is not None:
+        kind, m = "height", a.height
+    elif a.scale is not None:
+        if "=" not in a.scale:
+            sys.exit(f"umbra: trace: --scale {a.scale}: write x0,y0,x1,y1=METRES (two pixels a known distance apart)")
+        pts, _, mm = a.scale.partition("=")
+        px = quad(pts, "--scale")
+        try:
+            kind, m = "pixels", float(mm)
+        except ValueError:
+            sys.exit(f"umbra: trace: --scale {a.scale}: {mm!r} is not a number of metres")
+    if m is not None and m <= 0:
+        sys.exit("umbra: trace: a size must be positive")
+    box = None
+    if a.box:
+        box = quad(a.box, "--box")
+        if box[2] <= box[0] or box[3] <= box[1]:
+            sys.exit(f"umbra: trace: --box {a.box}: x1 must be > x0 and y1 > y0 (pixels, top-left origin)")
+    ground = a.ground or "auto"
+    if ground not in ("auto", "none"):
+        try:
+            float(ground)
+        except ValueError:
+            sys.exit(f"umbra: trace: --ground {ground}: give a pixel row (cut away below it), 'none' or 'auto'")
+    if a.points < 3:
+        sys.exit("umbra: trace: --points needs at least 3")
+    if a.vertical and not a.profile:
+        sys.exit("umbra: trace: --vertical goes with --profile (stations up the picture)")
+    d = _outdir(a)
+    stem = _stem(pic)
+    out = os.path.abspath(a.out or os.path.join(d, f"trace_{stem}.jpg"))
+    tmp = os.path.join(d, ".frames")
+    os.makedirs(tmp, exist_ok=True)
+    t0 = time.time()
+    job = dict(picture=os.path.abspath(pic), out=out, tmp=tmp, threshold=a.threshold, invert=a.invert, box=box,
+               ground=ground, close=a.close, keep_all=a.keep_all, points=a.points, holes=a.holes, profile=a.profile,
+               vertical=a.vertical, rotate=a.rotate,
+               scale_kind=kind, scale_m=m, scale_px=px, origin=a.origin, flip=a.flip)
+    rc, lines, err = run_blender(job, entry=os.path.join(ROOT, "umbra", "trace.py"))
+    if rc != 0:
+        if err.strip().startswith("umbra: trace:"):
+            sys.exit(err.strip())
+        _fail(err)
+    r = next((json.loads(ln[len("UMBRA_TRACE "):]) for ln in lines if ln.startswith("UMBRA_TRACE ")), None)
+    if r is None:
+        _fail(err or "\n".join(lines))
+    _print_trace(r, a, out)
+    print(f"# ({time.time() - t0:.0f}s)")
+
+
+def _print_trace(r, a, out):
+    import math
+    k = r["k"]
+    dec = max(2, min(5, int(math.ceil(-math.log10(max(k, 1e-9)))) + (1 if k < 1e-3 else 0)))
+    if r["scale"] == "none":
+        dec = 4
+    fm = lambda v: f"{v:.{dec}f}"                                  # noqa: E731
+    pt = lambda p: f"({fm(p[0])}, {fm(p[1])})"                     # noqa: E731
+    b = r["box"]
+    bw, bh = b[2] - b[0], b[3] - b[1]
+    print(f"picture  {a.picture}  {r['size'][0]} x {r['size'][1]} px  [{r['how']}]"
+          + (f"  --box {a.box}" if a.box else ""))
+    print(f"subject  px ({b[0]:.0f}, {b[1]:.0f}) - ({b[2]:.0f}, {b[3]:.0f}): {bw:.0f} x {bh:.0f} px, "
+          f"aspect {r['aspect']:.3f} (length / height)")
+    if r["scale"] == "none":
+        print("scale    none given: units are fractions of the subject's length (length = 1). Give --length M, --height M "
+              "or --scale x0,y0,x1,y1=M")
+    else:
+        L, Hh = bw * k, bh * k
+        print(f"scale    {r['scale']} -> {k:.5g} m per px: length {L:.3f} m, height {Hh:.3f} m  "
+              f"(aspect {r['aspect']:.2f}: with length {L:.2f} m the height is {Hh:.2f} m - is that the real one?)")
+    dr = r.get("dropped")
+    if dr:
+        print(f"cleaned  {dr['n']} smaller part(s) dropped, the biggest {dr['frac'] * 100:.1f} % of the subject's area at px "
+              f"({dr['at'][0]:.0f}, {dr['at'][1]:.0f})" + (" - a real part of it? --keep-all keeps them" if dr["frac"] > 0.02 else
+                                                            " (text, arrows, specks)"))
+    for n in r["notes"]:
+        print("note     " + n)
+    print(f"check    {out}   (red = the trace, numbered points; LOOK at it)")
+    tol = r["eps_px"] * k
+    where = {"bottom-centre": "bottom-centre", "bottom-left": "bottom-left", "centre": "centre"}[r["origin"]]
+    print()
+    pts = r["outline"]["m"]
+    if not a.profile:
+        print(f"# traced from {os.path.basename(a.picture)}: {len(pts)} points, metres, origin {where} of the subject, "
+              f"x to the picture's {'LEFT (--flip)' if r['flip'] else 'right'}, y up, counter-clockwise; within "
+              f"{tol:.{dec}f} m ({r['eps_px']:.1f} px) of the traced edge")
+        print("outline = [")
+        for i in range(0, len(pts), 5):
+            print("    " + ", ".join(pt(p) for p in pts[i:i + 5]) + ",")
+        print("]")
+        if r["parts"]:
+            print(f"parts = [   # --keep-all: {len(r['parts'])} more separate part(s), biggest first")
+            for p in r["parts"]:
+                print("    [" + ", ".join(pt(q) for q in p["m"]) + "],")
+            print("]")
+    else:
+        rows = r["profile"]
+        if r.get("vertical"):
+            print(f"# {len(rows)} stations up the picture's vertical (y up), metres from the {where} origin; across: x to the "
+                  f"picture's {'LEFT, --flip' if r['flip'] else 'right'}")
+            print("profile = [   # (station, left, right)  (left = the smaller x)")
+        else:
+            print(f"# {len(rows)} stations along the picture's horizontal (x to the {'LEFT, --flip' if r['flip'] else 'right'}), "
+                  f"metres from the {where} origin, y up")
+            print("profile = [   # (station, bottom, top)")
+        for row in rows:
+            s_, b_, t_ = row["m"]
+            print(f"    ({fm(s_)}, {fm(b_)}, {fm(t_)}),")
+        print("]")
+        if r.get("vertical"):
+            print("# the same as (at, size, centre): size = right - left (the width there), centre = its middle (x offset).")
+            print("# m.body([(at, size, h), ...], axis=...) along the picture's vertical; a guitar body / bottle seen from the front")
+        else:
+            print("# the same as (at, size, centre): size = top - bottom, centre = (bottom + top) / 2. From a side view:")
+            print("# m.body([(at, w, size, centre), ...]) takes size as h and centre as z; from a top view size is w (centre = x)")
+        print("sections = [   # (at, size, centre)")
+        for row in rows:
+            s_, b_, t_ = row["m"]
+            print(f"    ({fm(s_)}, {fm(t_ - b_)}, {fm((t_ + b_) / 2)}),")
+        print("]")
+    if a.holes is not None:
+        hs = r["holes"]
+        if not hs:
+            print(f"holes = []   # no inner hole over {a.holes * 100:g} % of the subject")
+        else:
+            print(f"holes = [   # {len(hs)} of {r['n_holes']} inner holes over {a.holes * 100:g} % of the subject, biggest "
+                  f"first (h1, h2... on the check image)")
+            for i, h in enumerate(hs):
+                print(f"    [" + ", ".join(pt(q) for q in h["m"]) + f"],   # h{i + 1}: {h['area']:.{dec}f} m2 around "
+                      f"{pt(h['centre'])}")
+            print("]")
 
 
 def main(argv=None):
@@ -1010,16 +1311,54 @@ def main(argv=None):
     p = sub.add_parser("doctor", help="check the toolchain")
     p.set_defaults(fn=cmd_doctor)
 
-    p = sub.add_parser("view", help="one thing on its own: front, side, back, top and two 3/4 views on one sheet, with its size, "
-                                    "anchors and parts (python -m umbra view car | model.glb | props.py:lantern)")
+    p = sub.add_parser("view", help="one thing on its own, lit to judge its form: side, front, back, top and two 3/4 views on one "
+                                    "sheet, with its size, triangles, anchors and parts; close-ups, one view full size, a check of its "
+                                    "real dimensions and a comparison with a reference picture (python -m umbra view car | model.glb | "
+                                    "props.py:lantern)",
+                       formatter_class=argparse.RawDescriptionHelpFormatter, description=VIEW_HELP)
     p.add_argument("target", help="a model file (.glb .gltf .obj .fbx .stl), a prop name (car, lamp, tree...), or FILE.py:FUNCTION "
                                   "(a function that takes s and returns the Node it built)")
-    p.add_argument("extra", nargs="*", metavar="KEY=VALUE", help="arguments for the prop / function / s.model (kind=van h=3 ...)")
+    p.add_argument("extra", nargs="*", metavar="KEY=VALUE", help="arguments for the prop / function / s.model (kind=van h=3 ...); "
+                                                                 "put them before --expect")
     p.add_argument("--fit", type=float, metavar="M", help="model files: scale it to this height in metres (s.model(fit=M))")
-    p.add_argument("--look", dest="look_name", default="noir", choices=["noir", "clay", "blueprint", "dusk", "paper"],
-                   help="the look to show it in (default noir)")
+    p.add_argument("--look", dest="look_name", default="studio", choices=["studio", "noir", "clay", "blueprint", "dusk", "paper"],
+                   help="studio (default) = light clay, key + fill + rim light from every view's camera, outline and crease "
+                        "edges, on a dark grey backdrop: made to judge form. A scene look shows it as a film would, in its "
+                        "own colours")
+    p.add_argument("--colors", action="store_true", help="studio: keep the thing's own colours (default: pulled toward light "
+                                                         "clay, 30 %% of its own colour left, so shading reads)")
+    p.add_argument("--tile", choices=list(VIEW_TILES), help="render ONE view, full size: side (camera on +X, front to the "
+                                                            "right), front, back, top, 34 (3/4 front-left), 34b (3/4 back-right)")
+    p.add_argument("--zoom", metavar="WHAT", help="close-up of a region, in the same views: x0,y0,z0,x1,y1,z1 (a box in "
+                                                  "metres, the thing's own frame), a part name (car['wheel_fl']), an anchor "
+                                                  "name with an optional half size in metres (nose or nose,1.5; default "
+                                                  "12 %% of the biggest dimension), or an imported mesh name")
+    p.add_argument("--expect", nargs="+", metavar="NAME=M", help="real dimensions to check, in metres: length=70.66 span=64.4 "
+                                                                  "height=19.4. length/long/depth = y extent, span/width/beam/"
+                                                                  "wingspan/track = x, height/tall = z, diameter = x. Any other "
+                                                                  "name: NAME=M@AXIS (x y z), @PART or @PART:AXIS (a part's "
+                                                                  "extent), @ANCHOR_A-ANCHOR_B (distance between two anchors), "
+                                                                  "e.g. wheelbase=2.70@axle_f-axle_r. Off by more than 2 %% "
+                                                                  "(2 cm at least) -> a MISMATCH line. In code: node.expect(...)")
+    p.add_argument("--against", metavar="PICTURE", help="compare the model with a reference picture (.png or .jpg: a side "
+                                                        "drawing, a photo, a transparent PNG): its silhouette in the --side view "
+                                                        "is fitted onto the picture's subject; prints aspect, overlap (IoU) and "
+                                                        "WHERE they differ, writes out/view_<name>_against_<side>.jpg")
+    p.add_argument("--side", default="side", choices=["side", "front", "top", "back"],
+                   help="--against: which view the picture shows (default side)")
+    p.add_argument("--facing", choices=["left", "right"], help="--against with a side or top view: where the thing's front "
+                                                               "points in the picture (default: decided from the overlap)")
+    p.add_argument("--box", metavar="X0,Y0,X1,Y1", help="--against: the subject's box in the picture, in pixels from the "
+                                                        "top-left (for photos with a busy background; default: found "
+                                                        "automatically)")
+    p.add_argument("--rotate", type=int, choices=[90, 180, 270], help="--against: turn the picture counter-clockwise first "
+                                                                      "(a plan view drawn nose-up: --side top --rotate 270 "
+                                                                      "puts the nose on the right); --box is in the turned "
+                                                                      "picture's pixels")
     p.add_argument("--no-figure", action="store_true", help="leave out the grey 1.75 m figure that stands beside it for scale")
-    p.add_argument("--scale", type=float, default=0.5, help="tile size vs 1920x1080 (default 0.5)")
+    p.add_argument("--width", type=int, default=2000, help="sheet width in pixels (default 2000)")
+    p.add_argument("--scale", type=float, default=None, help="render size of each view vs 1920x1080 before cropping "
+                                                             "(default 1.0; 1.5 with --tile)")
     p.add_argument("-q", "--quality", default=Q.DEFAULT, type=Q.name, metavar="{" + ",".join(Q.QUALITY) + "}")
     p.add_argument("-e", "--engine", choices=["eevee", "live"], default=None)
     p.add_argument("--gpu-backend", choices=["opengl", "vulkan"])
@@ -1027,7 +1366,44 @@ def main(argv=None):
     p.add_argument("--out-dir", help="output directory (default ./out)")
     p.set_defaults(fn=cmd_view)
 
-    argv = list(sys.argv[1:] if argv is None else argv)
+    p = sub.add_parser("trace", help="a reference picture (side drawing, blueprint, plan, silhouette, photo) -> its outline "
+                                     "as a polygon in metres, or heights / widths at stations (--profile), ready to paste; "
+                                     "python -m umbra trace car_side.png --length 4.44",
+                       formatter_class=argparse.RawDescriptionHelpFormatter, description=TRACE_HELP)
+    p.add_argument("picture", help="the picture (.png with or without alpha, .jpg)")
+    p.add_argument("--length", type=float, metavar="M", help="the subject's extent along the picture's horizontal, in metres")
+    p.add_argument("--height", type=float, metavar="M", help="the subject's extent along the picture's vertical, in metres")
+    p.add_argument("--scale", metavar="X0,Y0,X1,Y1=M", help="two pixels of the picture that are M metres apart (a scale bar, "
+                                                             "a known wheelbase)")
+    p.add_argument("--origin", default="bottom-centre", choices=["bottom-centre", "bottom-center", "bottom-left", "centre", "center"],
+                   help="where (0, 0) is on the subject's box (default bottom-centre)")
+    p.add_argument("--flip", action="store_true", help="mirror left-right: x grows toward the picture's left")
+    p.add_argument("--points", type=int, default=48, metavar="N", help="about this many outline points (default 48)")
+    p.add_argument("--profile", type=int, nargs="?", const=24, metavar="K", help="print (station, bottom, top) at K stations "
+                                                                                 "(default 24) instead of the polygon")
+    p.add_argument("--vertical", action="store_true", help="--profile: stations up the picture's vertical, (station, left, "
+                                                          "right) - a guitar or a bottle seen standing up")
+    p.add_argument("--holes", type=float, nargs="?", const=0.005, metavar="FRAC", help="also trace inner holes larger "
+                                                                                       "than FRAC of the subject's area "
+                                                                                       "(default 0.005)")
+    p.add_argument("--box", metavar="X0,Y0,X1,Y1", help="trace only this region (pixels from the top-left)")
+    p.add_argument("--rotate", type=int, choices=[90, 180, 270], help="turn the picture counter-clockwise first (a plan "
+                                                                      "drawn nose-up: 270 puts the nose on the right); "
+                                                                      "--box and --scale are in the turned picture's pixels")
+    p.add_argument("--threshold", type=float, default=None, help="colour distance from the background that counts as "
+                                                                 "subject: 0-1, the mean R/G/B difference (default 0.07; "
+                                                                 "higher drops faint grey lines, lower keeps them)")
+    p.add_argument("--invert", action="store_true", help="the subject has the border's colour and is enclosed by something else")
+    p.add_argument("--ground", metavar="ROW|none", help="a pixel row: cut away everything below it (a shadow); none: keep a "
+                                                        "drawn ground line (default: cut a thin one away)")
+    p.add_argument("--close", type=int, metavar="PX", help="close gaps up to ~2 x PX in a line drawing's outline (default: "
+                                                           "decided from the picture)")
+    p.add_argument("--keep-all", action="store_true", help="keep every separate part, not only the largest")
+    p.add_argument("-o", "--out", help="check image (default out/trace_<name>.jpg)")
+    p.add_argument("--out-dir", help="output directory (default ./out)")
+    p.set_defaults(fn=cmd_trace)
+
+    argv =list(sys.argv[1:] if argv is None else argv)
     for i in range(len(argv) - 1):                         # --cam -3,-8,2: a value that starts with a minus sign
         if argv[i] in ("--cam", "--look") and argv[i + 1][:1] == "-" and argv[i + 1][1:2].isdigit() | (argv[i + 1][1:2] == "."):
             argv[i], argv[i + 1] = argv[i] + "=" + argv[i + 1], None

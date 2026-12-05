@@ -98,19 +98,19 @@
 - `road(pts, w=7.0, color='#1b1b1b', dashes=True, mat='clay', **kw)`  
   Flat asphalt strip through points with a dashed centre line. Lit by default (takes headlight / lamp pools); mat="gloss" for a wet look.
 - `car(at=(0, 0), rot=0, kind='sedan', lights=False, light_power=900.0, **kw)`  
-  sedan | van | truck | police | taxi. lights=True adds real headlight beams. Front is +Y.
-- `airliner(at=(0, 0, 0), rot=0, scale=1.0, **kw)`  
-  Twin-engine passenger jet, nose toward +Y, ~38 m long. Origin at the centre of the fuselage.
+  sedan | van | truck | police | taxi | hatch | suv | pickup. lights=True adds real headlight beams. Front is +Y, wheels on z = 0. Real proportions (each kind's builder names its class): sedan / police / taxi = compact saloon (Corolla / Civic class, 4.4 m; police 4.5 m), hatch = Golf class, suv = RAV4 class, pickup = Hilux double cab, van = Transit Custom class panel van (1.97 m tall), truck = 7.5 t cab-over box truck (Isuzu N class). Glass, lamps and shut lines are decals; identical cars in a scene share one mesh.
+- `airliner(at=(0, 0, 0), rot=0, scale=1.0, kind='narrow', length=None, span=None, engines=None, **kw)`  
+  Passenger jet in flight (gear up), nose toward +Y, origin at the centre of the fuselage axis. kind = "narrow" (default: A320 class, 38 m long, 34.4 m span, 2 engines) | "wide" (A330-300 class: 63.7 m, 60.3 m) | "jumbo" (747-400 class: 70.7 m, 64.4 m, upper deck, 4 engines) | "regional" (E175 class: 31.7 m, 26.0 m). length= / span= (m) override the class's fuselage length / wingspan, engines=2|4. Anchors: nose tail engine_l engine_r (the inner pair; 4 engines: also engine_l2 engine_r2) wing_l wing_r.
 - `cabin(rows=6, at=(0, 0), layout=(3, 3), pitch=0.86, walls='left', rot=0, aisle=0.62, **kw)`  
   Airliner cabin interior: seat rows facing +Y, aisle down the middle, floor, optional side wall(s) with windows and overhead bins. walls: 'left', 'right', 'both', ''. Returns a Node with .seat(row, col) -> world (x, y) for s.person(...).sit(seat=cabin.seat_h); col 0 is the far-left seat.
 - `helicopter(at=(0, 0, 0), rot=0, rotor_rate=1500.0, **kw)`  
-  Light helicopter, nose +Y, origin at the skids. Rotors already spin. Returns group (.body, .rotor, .tail_rotor).
+  Light helicopter (AS350 / Bell 206 class: 10.4 m three-blade rotor, 1.84 m wide cabin, 3.1 m tall), nose +Y, origin at the skids. Rotors already spin. Returns group (.body, .rotor, .tail_rotor).
 - `boat(at=(0, 0), rot=0, length=9.0, kind='fishing', **kw)`  
-  fishing | ship (cargo-ish, 10x bigger feel when length ~60) | sail. Nose +Y, floats at z=0.
+  fishing (inshore trawler: wheelhouse, working aft deck, stern gantry) | ship (general-cargo coaster, beam 0.17 L - give length ~60-90) | sail (cruising sloop: mast 1.0 L above the deck, fin keel). Built on hull(): nose +Y, z = 0 is the waterline, the deck is flat at .deck_z (0.055 L) between the bulwarks.
 - `rocket(at=(0, 0), h=40.0, **kw)`  
-  Two-stage launcher standing on its engines. .anchors['nozzle'] is where the flame goes.
+  Two-stage launcher standing on its engines (Saturn-class proportions: ~11 diameters long, four swept fins, five-engine cluster, ogive fairing, roll-pattern markings). .anchors['nozzle'] is where the flame goes.
 - `train(at=(0, 0), cars=3, rot=0, **kw)`  
-  Passenger train: `cars` carriages of 16 m, the first one's centre on `at`, the rest trailing toward -Y. Nose +Y.
+  Passenger train: a locomotive (cab nose toward +Y) and `cars` - 1 coaches, 15.8 m bodies every 16.4 m, the first one's centre on `at`, the rest trailing toward -Y; wheels on the rail top at z = 0, roof 4.15 m (UIC gauge 2.9 m wide, 0.92 m wheels on two-axle bogies, standard gauge). Lit windows, glass doors.
 - `tree(at=(0, 0), h=5.0, kind='round', seed=0, **kw)`  
   round | pine | palm | bare. Low-poly, one object.
 - `forest(n=40, area=((-20, -20), (20, 20)), kind='pine', h=(4, 8), avoid=None, seed=3, **kw)`  
@@ -240,6 +240,8 @@
   Declare that this thing lies or stands on `surface` (a Node: a truck bed, a jetty, a terrain mesh; None = the ground) from t until out (None = the end). lint then flags it when its lowest point floats more than `tol` metres above the surface, or sinks more than that into it. Works on a group too (an imported model, a rig).
 - `hangs_from(support, t=0.0, out=None, tol=0.02)`  
   Declare that this thing hangs from `support` from t until out (None = the end): a cable made by s.cable (a load on a hoist), or a Node it is hung on (a trolley under a jib's chords, a lamp under a beam). lint and physics then flag it when it is more than `tol` metres from the support's surface - for a cable, from the cable's end, and when the cable's other end touches nothing. A thing tied to an s.cable counts as touching it anyway; declare it to have a gap reported as a flag instead of passing unseen high above the ground.
+- `expect(src=None, tol=0.02, **dims)`  
+  Declare the real thing's dimensions (metres), so lint and `umbra view` measure the model against them: node.expect(length=70.66, span=64.4, height=19.4, src="https://..."). length / long / depth = its y extent, span / width / beam = x, height / tall = z, diameter = x; any other name says where to measure it: wheelbase=(2.7, "axle_f-axle_r") (distance between two anchors), rotor=(13.0, "rotor:x") (a part's x extent; "rotor" alone = its largest extent), mast=(30.0, "z") (the whole thing along z). Measured in the node's own frame (its rotation in the scene does not count), at t=0. tol = allowed error as a fraction (at least 2 cm). lint / sheet / render print a "size?" warning for each one that is off; view prints all of them.
 - `drive(pos=None, rot=None, scale=None)`  
   Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)). pos is in the PARENT's space (world when there is no parent); rot is (pitch_x, roll_y, yaw_z) in degrees (a single number = yaw); scale is a number or (x, y, z). Each one replaces that channel for the whole film (earlier move / rotate calls on it are dropped). The functions run when the film is baked, after build() has finished, so inside them you may read anything: other_node.world(t), node.anchor("x")(t), node.distance(t), cam values... Use it for what the presets don't cover (orbits, physics you computed, linkages). Ready-made mechanisms: s.cable(a, b), node.roll(r), node.attach(target), node.aim(target).
 - `shake(amp=0.05, t=0.0, dur=0.6, freq=18.0, decay=True)`  
@@ -366,7 +368,7 @@
 - `follow(target, offset=(0, -6, 3), t=0.0, dur=1000000.0, blend=0.0, local=False)`  
   Chase cam: camera position = target + offset, from t for dur seconds. It only moves the camera - pair it with look=target / track(target). offset is in world axes; local=True measures it in the target Node's own axes (x right, y forward, z up) so the camera swings round with a turning vehicle. blend = seconds to glide from the current position into the chase position (0 = snap; use right after a cut).
 - `frame(targets, az=-35.0, el=28.0, lens=40.0, margin=1.12, t=None, dur=0.0, ease='inout', over=None)`  
-  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur. A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point. over=(t0, t1): fit them over that whole span instead of one instant - things that move stay in, and so they do through whatever the camera does in the span (an orbit / push / to declared after or before this call): the shot is pulled back until every target is inside the frame at every moment of the span. The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account.
+  Place the camera so every target fits in view. targets = points / Nodes / anchors (evaluated at time t or 0). az = where the camera stands around the subject (0 = south looking +Y, 90 = east, -90 = west), el = height angle. t=None sets the starting shot; with t it cuts there (dur=0) or eases over dur. A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point. over=(t0, t1): fit them over that whole span instead of one instant - things that move stay in, and so they do through whatever the camera does in the span (an orbit / push / to declared after or before this call): the shot is pulled back until every target is inside the frame at every moment of the span, and the aim follows the middle of the picture, so the subject stays centred all the way round. The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account.
 - `shake(amp=0.08, t=0.0, dur=0.7, freq=16.0, decay=True)`  
   Impact shake. amp in metres at the look point.
 - `handheld(amount=1.0, t=0.0, dur=1000000.0)`  
@@ -393,17 +395,17 @@
 - `cone(r=0.5, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), seg=24, **kw)`  
   Cone standing on `at` (base centre), point toward +Z.
 - `sphere(r=0.5, at=(0, 0, 0), rot=(0, 0, 0), seg=20, rings=None, scale=1.0, **kw)`  
-  UV sphere centred on `at`; scale=(x, y, z) squashes it into an ellipsoid.
+  UV sphere centred on `at`; scale=(x, y, z) squashes it into an ellipsoid. crease=180 shades it smooth whatever its seg (default: the classic 38 deg crease, like every primitive).
 - `rock(r=0.5, at=(0, 0, 0), rot=(0, 0, 0), scale=1.0, jitter=0.25, seed=0, sub=1, **kw)`  
   Faceted low-poly blob (icosphere + jitter): rocks, debris, smoke puffs, tree crowns.
-- `extrude(pts, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), holes=(), taper=1.0, **kw)`  
-  Extrude a 2D polygon [(x, y), ...] (any winding, concave ok) up +Z by h from `at`.
-- `lathe(profile, at=(0, 0, 0), rot=(0, 0, 0), seg=24, **kw)`  
-  Revolve [(radius, z), ...] around Z. Bottle, vase, tower, rocket body, dome...
+- `extrude(pts, h=1.0, at=(0, 0, 0), rot=(0, 0, 0), holes=(), taper=1.0, bevel=0.0, round=0.0, pivot=None, **kw)`  
+  Extrude a 2D polygon [(x, y), ...] (any winding, concave ok) up +Z by h from `at`. holes = list of inner outlines cut through it; taper < 1 shrinks the top toward `pivot`: "centre" (the outline's own centroid - the default with bevel= / round=), "origin" (x = y = 0 - the default without them) or a point (x, y). bevel = chamfer width (m) on the top and bottom edges, round = radius (m) of rounded top and bottom edges (3 segments; smooth-shaded) - the outline is inset at the rims with mitred corners, holes too. Keep it below half the narrowest part of the outline. Bevelled / rounded edges catch a bright rim and make machined plates, table tops, signs, tiles, soap bars and cushions read as solid objects: m.extrude(fillet([(-.6, -.4), (.6, -.4), (.6, .4), (-.6, .4)], .1), .05, round=.02) # a rounded tablet m.extrude(curve(outline, closed=True), .04, bevel=.006, holes=[sound_hole]) # a guitar top (To push an outline ACROSS instead - a side profile made into a car body - use slab().)
+- `lathe(profile, at=(0, 0, 0), rot=(0, 0, 0), seg=24, curve=False, arc=360.0, start=0.0, n=None, **kw)`  
+  Revolve [(radius, z), ...] around Z, base at `at`. Bottle, vase, tower, rocket body, dome, nacelle, wheel hub... Without curve the points are joined by straight lines (cones and cylinders). curve=True runs a smooth spline THROUGH the points (see curve(): about n points in all, default 8 per span); a point written (r, z, "corner") stays a sharp corner, and the profile's two ends always do. 5-8 points then give a fair bottle, nose cone or engine nacelle: m.lathe([(0, 0), (.33, 0, "corner"), (.35, .55), (.14, .85), (.12, 1.25, "corner"), (0, 1.25)], curve=True, seg=32) arc < 360 revolves only that many degrees from angle `start` (0 = +X, counter-clockwise) and closes the two cut faces: half domes, cut-away views, quarter-round mouldings, apses, half pipes. Points on the axis (r = 0) close the shape to a single point. seg = segments around.
 - `loft(rings, at=(0, 0, 0), rot=(0, 0, 0), cap=True, **kw)`  
   Skin through a list of rings (each a list of 3D points, same count, same winding).
 - `tube(path, r=0.02, seg=8, at=(0, 0, 0), rot=(0, 0, 0), r_end=None, **kw)`  
-  Round tube along 3D points (pipes, cables, rails, limbs).
+  Round tube along 3D points (pipes, cables, rails, limbs). crease=60 shades a low-seg tube round (only the end caps hard; default: the classic 38 deg crease).
 - `capsule(r0, r1, length, at=(0, 0, 0), rot=(0, 0, 0), seg=14, sx=1.0, sy=1.0, bulge=0.0, **kw)`  
   Tapered rounded limb pointing DOWN -Z from `at` (r0 at top, r1 at bottom).
 - `terrain(size=(40, 40), res=(48, 48), height=None, at=(0, 0, 0), **kw)`  
@@ -424,16 +426,102 @@
   Hollow rectangle standing upright in the XZ plane with its BOTTOM centre on `at`: size = (outer width, outer height), `bar` = width of the sides, `depth` = thickness along Y (default = bar). bottom=False leaves the bottom bar out: a gantry, goal, door frame or arch. Window and picture frames, portal cranes.
 - `truss(a=(0, 0, 0), b=(0, 0, 3), width=0.5, bays=None, section='square', chord=None, lace=None, pattern='zigzag', rungs=True, up=None, at=(0, 0, 0), rot=(0, 0, 0), seg=8, **kw)`  
   Lattice beam whose centre line runs from `a` to `b` (both relative to `at`): chords along it plus lacing. section: "square" (4 chords, a crane mast), "triangle" (3 chords, apex toward `up`: a crane jib) or "flat" (2 chords one above the other: a girder, a ladder laid on edge). width = section size; bays = panels along it (default: about square panels); chord / lace = tube radii (default 4.5 % and 2.5 % of width); pattern = "zigzag" (Warren) | "x" (cross-braced) | "none"; rungs = struts across at every panel joint. up = which way the section's top faces (default +Z, or +Y for an upright beam). Masts, jibs, pylons, bridges, gantries, towers. Where the chords are (tube CENTRES, so the outside is one chord radius further out): "square" at +-width/2 both ways from the centre line; "triangle" two at -0.29 width and the apex at +0.58 width along `up`, +-width/2 across; "flat" at +-width/2 along `up`. The beam ends exactly at `a` and `b`: what sits on it or hangs under it must reach those tubes (a top plate at b, a trolley at -0.29 width - chord radius under a triangle jib).
-- `wheel(r=0.3, width=0.2, hub=0.45, axis='x', at=(0, 0, 0), rot=(0, 0, 0), seg=24, bolts=5, spokes=0, hub_paint=None, **kw)`  
-  Tyre + hub CENTRED on `at` (the middle of the axle), axle along `axis`: "x" (default) for a wheel that rolls along +Y - the way every vehicle faces. hub = hub radius as a fraction of r (0 = none); bolts = studs on both hub faces (they show the wheel turning); spokes = bars from hub to rim instead of a solid web (cart, bicycle); hub_paint colours the web, hub, bolts and spokes (the tyre keeps the node colour / paint=). To make it turn: give each wheel its own node, at the axle, parented to the vehicle - s.add(Mesh().wheel(.3, .2), at=(x, y, .3), parent=cart).roll(.3) - and it rolls by itself.
+- `wheel(r=0.3, width=0.2, hub=None, axis='x', at=(0, 0, 0), rot=(0, 0, 0), seg=None, bolts=5, spokes=0, hub_paint=None, kind=None, rim=None, whitewall=None, flange=None, flange_side=-1, crank=0.0, counterweight=False, **kw)`  
+  Tyre + hub CENTRED on `at` (the middle of the axle), axle along `axis`: "x" (default) for a wheel that rolls along +Y - the way every vehicle faces. hub = hub radius as a fraction of r (0 = none; default .45); bolts = studs on both hub faces (they show the wheel turning); spokes = bars from hub to rim instead of a solid web (cart, bicycle); hub_paint colours the web, hub, bolts and spokes (the tyre keeps the node colour / paint=). To make it turn: give each wheel its own node, at the axle, parented to the vehicle - s.add(Mesh().wheel(.3, .2), at=(x, y, .3), parent=cart).roll(.3) - and it rolls by itself. kind= builds a real wheel of that type (r = rolling radius, width = tyre / tread width; the outer face is +axis): "car" tyre with a true sidewall (shoulder at .92 r, bead on the rim at rim= .62 r), dished rim, domed hubcap (hub= its radius, default .26), bolts on the dish, spokes= N alloy spokes; whitewall=True or "#hex" paints the sidewalls. hub_paint default silver. m.wheel(.31, .19, kind="car", whitewall=True) "rail" steel railway / locomotive wheel: coned tread, flange (flange= its height as a fraction of r, default .07) on the inner side (flange_side=-1: toward -axis - the right-hand wheels; +1 for the left), thin tyre, a disc web or spokes= N tapered spokes, hub boss (hub= .2); crank= the crank pin radius as a fraction of r (a boss and pin on the outer face), counterweight=True a crescent opposite it. m.wheel(.94, .14, kind="rail", spokes=18, crank=.33, counterweight=True) "wire" bicycle / vintage wire wheel: round tyre, thin rim, spokes= (default 32) thin crossed spokes laced to a narrow hub (hub= .05). hub_paint default silver. m.wheel(.34, .035, kind="wire", spokes=36) seg = points round the wheel: default 24 (classic), 28 (car), 32 (rail), 36 (wire); a kind= wheel takes any seg from 12 up (seg=12: a light car wheel, ~600 triangles, for crowds of cars and far shots). Triangles: classic ~700; car ~1,300; rail with 16 spokes ~1,400; wire with 32 spokes ~1,400.
 - `pipe(points, r=0.05, bend=None, at=(0, 0, 0), rot=(0, 0, 0), seg=12, **kw)`  
   Round pipe through 3D points (relative to `at`) with ROUNDED corners of radius `bend` (default 2 r): plumbing, handrails, roll cages, exhausts, bent bars. (For a smooth curve through the points use tube().)
+- `body(sections, axis='y', seg=28, rings=24, at=(0, 0, 0), rot=(0, 0, 0), curve=True, nose=0.0, tail=0.0, floor=None, ceil=None, cap=True, **kw)`  
+  Smooth skin through cross-sections along `axis` - THE shape for fuselages, car bodies and cabins, boilers, bottles, torpedoes, fish, animal bodies, guitar bodies, bullets, bananas. One section per place where the shape changes; the skin is a fair spline between them (curve=False: straight joins, like loft). A section is a dict, or the short tuple (at, w, h[, z[, shape]]): at station along the axis (m; strictly increasing from section to section) w, h full width and height there (w = h = 0 closes the body to a point) z height of the section's centre (default 0) x sideways offset of the centre (default 0) shape "ellipse" (default) | "round" (superellipse 4: rounded box) | "box" (12) | "diamond" (1) | a power top / bottom a different shape for the upper / lower half (a car cabin: bottom="box", top="round"; a hull: top="box", bottom="ellipse") sharp True keeps a hard break in the skin's curvature there (a windscreen base, a step in a hull) axis "y" (default: length along +Y, the nose at the largest `at`; w along X, h along Z), "x" (w along Y), "z" (standing up: bottles, towers; w along X, h along Y and `z` shifts along Y). nose / tail = length (m) of a rounded dome that closes the front (largest `at`) / back end beyond the last / first section - an airliner nose, a bullet, a bottle's base; (length, dz) also droops the tip by dz. floor / ceil clip the skin flat below / above that height (a car's flat underside, a hull's deck). Open ends are capped flat (cap=False leaves them open). seg = points round each section (multiple of 4), rings = about how many sections the spline is resampled to along the length. Colour parts afterwards with paint_where(). m.body([(-6, 0, 0, .3), (-5, .9, 1.0, .3), (-2, 2.0, 2.1, .05), (4, 2.0, 2.1), (5.5, 1.5, 1.4, -.1)], nose=1.4) # fuselage m.body([dict(at=-2.1, w=1.6, h=.5, z=.55, shape="round"), dict(at=-.3, w=1.75, h=.62, z=.6, shape="round"), dict(at=2.0, w=1.7, h=.42, z=.5, shape="round")], floor=.25, nose=.25, tail=.15) # a car's lower body The default (28 round x ~24 along) is ~700 faces: sober for every renderer.
+- `wing(root=(0, 0, 0), span=4.0, chord=1.5, tip_chord=None, sweep=0.0, dihedral=0.0, thickness=0.12, camber=None, twist=0.0, vertical=False, tip='round', mirror=False, sections=None, at=(0, 0, 0), rot=(0, 0, 0), steps=4, n=12, **kw)`  
+  A lifting surface with a real airfoil section (NACA 4-digit): wings, tailplanes, fins and rudders, propeller and rotor blades, hydrofoils, keels, spoilers, turbine blades, a shark's fin. `root` = the root LEADING edge point; the chord runs back toward -Y, the span out toward +X (vertical=True: up +Z - fins, rudders, keels with a negative span hang down). span, chord (root), tip_chord (default = chord), sweep (deg, leading edge raked back), dihedral (deg, tip up; for a vertical surface: cant toward +X), thickness (fraction of chord: .12 airliner, .06 fighter, .15 propeller root), camber (fraction, default .02, 0 for vertical surfaces), twist (deg at the tip, + = nose up; negative = washout). tip = "round" (default) or "flat". mirror=True adds the -X twin (both wings in one call). A cranked / multi-panel planform: sections=[(span_pos, chord, le_y, z[, twist]), ...] in metres from the root leading edge (span_pos outward, le_y = leading-edge offset along Y - negative is swept back, z = up) - then span / chord / sweep / dihedral are not used. steps = rings along the span, n = points per surface. m.wing((1.8, 2.0, -.6), span=15, chord=5.5, tip_chord=1.3, sweep=27, dihedral=6, mirror=True) # airliner m.wing((0, -12.6, 1.2), span=4.2, chord=4.2, tip_chord=1.6, sweep=38, vertical=True) # its fin m.wing((.06, .02, 0), span=.9, chord=.14, tip_chord=.07, twist=-18, thickness=.1) # a prop blade m.wing((1.6, 3, 0), sections=[(0, 6, 0, 0), (4.5, 4, -2.2, .4), (14, 1.4, -8.5, 1.5)], mirror=True) # cranked About 26 x 9 faces per wing.
+- `hull(length=10.0, beam=None, depth=None, draught=None, at=(0, 0, 0), rot=(0, 0, 0), stern='transom', bow='raked', fullness=1.0, bow_fullness=1.0, stern_fullness=1.0, sheer=1.0, stations=None, seg=28, rings=28, **kw)`  
+  A ship's or boat's hull with its deck closed flat on top, bow toward +Y, CENTRED on `at` along Y, with z = 0 at the WATERLINE (the keel is `draught` below `at`, the deck `depth - draught` above): drop it on the sea. length (m, on deck), beam (max width; default .24 length), depth (keel to deck amidships; default .42 beam), draught (keel to waterline; default .8 depth). stern = "transom" (flat stern face) | "round" (cruiser stern) | "canoe" (pointed both ends); bow = "raked" (curved forefoot) | "plumb" (straight stem: steamers, liners). fullness scales every section's bilge (2 = slack V-ish, 1 default, >1 boxier: tankers, barges); bow_fullness / stern_fullness > 1 fatten the ends (a tug, a barge), < 1 fine them (a yacht, a destroyer); sheer scales how much the deck rises toward bow and stern (0 = flat deck line). stations = your own lines: [(u, width, keel, sheer, fullness), ...], u = 0 stern .. 1 bow, width = fraction of beam, keel = keel depth as a fraction of the draught (1 = full, < 0 = above the waterline), sheer = weight of the sheer rise, fullness = section power (2 round bilge .. 4 full). Default: an 11-station merchant/sailing form. m.hull(28, 7, 3.2, 2.4) # a coaster m.hull(6, 2.1, .9, .35, stern="round", bow_fullness=.8) # a launch Paint the boot-top / waterline afterwards: m.paint_where(lambda x, y, z: z < .15, "#7a1f1f").
+- `slab(outline, thickness=0.2, axis='x', at=(0, 0, 0), rot=(0, 0, 0), bevel=0.0, round=0.0, bulge=0.0, holes=(), seg=4, **kw)`  
+  A 2D outline pushed ACROSS `axis` by `thickness`, CENTRED on `at`: draw an object's side view and give it its width. axis="x" (default) takes the outline as (y, z) - a side profile, +Y forward - and gives it width along X; "y" takes (x, z) - a front view - and depth along Y; "z" takes (x, y) - a plan - and height along Z (centred). Car and locomotive bodies, guitar bodies, boats' cabins, signs, gears, cut-outs, furniture sides. bevel = chamfer, round = radius of rounded edges where the outline meets the two flat faces; bulge = crown: the outline shrinks by `bulge` metres toward both flat faces along a smooth curve, so the solid swells at its middle (a car's crowned roof, rounded nose and tail seen from above, a pillow, a guitar's arched back) and its flat faces blend in without an edge. seg = steps of that curve per half. side = notch(notch(curve(car_side, closed=True), (-1.25, .32), .36), (1.3, .32), .36) # wheel arches m.slab(side, 1.7, bulge=.12) # a car body, 1.7 m wide, centred on x = 0 m.slab(fillet(sign_outline, .05), .04, axis="y", round=.01) holes = inner outlines cut through (windows of a cut-out).
+- `panel(corners, thickness=0.02, billow=0.0, at=(0, 0, 0), rot=(0, 0, 0), grid=8, **kw)`  
+  A thin sheet through 3 or 4 corner points (in order round the edge) that can belly out: sails, awnings, flags, banners, tarps, canopies, curtains, solar wings, a hammock. billow = bulge along the sheet's normal as a fraction of its shorter side (sin x sin shape, highest in the middle; negative bellies the other way). thickness = full thickness (m). grid = subdivisions per side (8: about 160 faces). m.panel([(0, 0, 1.2), (0, -3.2, 1.2), (0, 0, 9)], billow=.12) # a jib (3 corners) m.panel([(-2, 0, 2.4), (2, 0, 2.4), (2, 1.5, 2.1), (-2, 1.5, 2.1)], .01, billow=-.05) # an awning
+- `decal(outline, view='+y', paint=None, emit=0.0, since=0, lift=0.0035)`  
+  Paint an outline onto the faces of this Mesh it lands on when seen from `view` - a projected decal with crisp edges, for any shape (slabs, extrusions, lofts, imported-style meshes), e.g. a car's headlamps on a slab nose, a number on a door, a logo on a tail fin. view = "+x" | "-x" | "+y" | "-y" | "+z" | "-z" (where the viewer stands); the outline is drawn in that view's plane: (y, z) for +-x, (x, z) for +-y, (x, y) for +-z. Only the first surface along the line of sight is painted (faces turned toward the viewer, nothing hidden behind them). since = only faces added after that mark(). Lifted `lift` (m, >= 3.5 mm) off the faces, no outline ink; outline = one outline or a list of them. m.decal(rounded_rect(.6, .64, .32, .14), view="+y", paint="#f6f1dc", emit=1) # a headlamp m.decal([rounded_rect(x, .62, .3, .14) for x in (-.6, .6)], view="+y", paint="#fff", emit=1) # the pair For a body / lathe / hull / wing, m.skin() paints in the skin's own coordinates (wraps round, follows heights).
+- `lattice(chords, bays=None, pattern='x', chord=None, lace=None, rings=True, closed=None, seg=4, flat=False, at=(0, 0, 0), rot=(0, 0, 0), **kw)`  
+  A lattice between 2+ chords that follow ANY curves: tapering, curved tower legs (a lattice tower is one call per leg pier, or one for the whole top), pylons, crane jibs and masts, radio masts, a bridge arch with its spandrel bracing. chords = [path0, path1, ...] in order round the section; each path is a list of 3D points (followed through every point; panel joints spread by length along it) or a function u -> (x, y, z) for u = 0..1 (full control: joints at equal u). closed (default True for 3+ chords) also laces the last chord to the first; 2 chords = one flat face (a girder, an arch rib to its deck). bays = number of panels (default: about square panels) or a list of joint positions u (0..1) - e.g. panels that shrink toward the top. pattern per panel and face: "x" (cross-braced, default) | "zigzag" (Warren) | "k" (chevron: two diagonals meeting under the middle of the ring member above) | "none". rings = members across each face at every joint. chord / lace = bar radius (m): a number, (bottom, top) or a function of u (default 4.5 % / 2.5 % of the mean face width). Cost (triangles): a bar of `seg` sides is 4 seg - 4 (seg 4: 12; seg 6: 20); chords get seg + 2 sides. One panel of one face with "x" and rings is 3 bars: seg 4 -> 36 triangles; a 4-face, 30-panel tower ~ 4,500. flat=True makes every bar a flat strip lying in its face (rectangular, 2 r wide, 0.6 r thick; 12 triangles): crisp riveted-lattice look for big structures seen from afar. Outlines (looks with ink, the studio view) of lattice bars stay thinner than the bars themselves on screen (Mesh.fthin), so a far-off tower whose bars are 2-3 px wide reads as bars, not as one mass of ink. leg = lambda k: [(sx * (4 - 3.2 * u ** .6), sy * (4 - 3.2 * u ** .6), 30 * u) for u in [i / 12 for i in range(13)]] m.lattice([leg((1, 1)), leg((-1, 1)), leg((-1, -1)), leg((1, -1))], bays=14, pattern="x") # (see tests) m.lattice([lambda u: (8 * u - 4, 0, 3 * (1 - (2 * u - 1) ** 2)), lambda u: (8 * u - 4, 0, 3.2)], bays=10) # arch
+- `sweep(profile, path, closed=False, scale=None, up=None, at=(0, 0, 0), rot=(0, 0, 0), cap=True, **kw)`  
+  Push a 2D cross-section along a 3D path, with true mitred corners: handrails, cornices and mouldings, bumpers, gutters, rails, running boards, window and door trim, guitar binding, a skirting board, a kerb. profile = closed 2D outline [(x, y), ...] (concave ok) in the plane across the path: x to the right of the direction of travel, y up (toward `up`, default +Z; +Y for a vertical path). path = 3D points (straight between them, mitred at each corner; feed curve(...) for a smooth one). closed=True joins the path's end back to its start (a picture frame, a ring of cornice). scale = number or function u -> factor (u = 0..1 along the path's length) that grows / shrinks the section (a tapering horn, a bumper's ends). Ends are capped (cap=False: open). m.sweep(fillet([(-.04, 0), (.04, 0), (.04, .05), (-.04, .05)], .015), [(0, 0, 1), (2, 0, 1), (2, 1.5, 1)]) m.sweep([(0, 0), (.12, 0), (.12, .03), (.05, .06), (0, .12)], frame4, closed=True) # a cornice round a room Cost: (points of the profile) x (path points) quads.
+- `skin(k=-1)`  
+  The Surface of the last body / lathe / hull / wing added to this Mesh (k=-2: the one before, 0: the first): query points ON it and paint crisp decals on it - windows, windscreens, stripes, door lines, belly paint. See Surface (`python -m umbra api Surface`). m.body(sections, nose=1.4); sk = m.skin() sk.row(8, -1.0, 4.0, height=.28, size=(.3, .36), paint="#1b232c")
+- `mark()`  
+  The number of faces so far: pass it as paint_where(..., since=m.mark()) to recolour only what you add after.
+- `paint_where(fn, color, emit=0.0, since=0, facing=None)`  
+  Recolour the faces already added whose CENTRE (x, y, z, in this Mesh's coordinates) makes fn(x, y, z) true - detail without new geometry: window bands, cockpit glass, cheat lines, liveries, racing stripes, a boot-top at the waterline, tyre walls, lit windows on a tower. color = "#hex" (None clears paint back to the node colour); emit=1 makes them glow. since = only faces added after that mark() (default: all). facing = (x, y, z): only faces that look that way (within ~70 deg) - e.g. (1, 0, 0) paints the right side only. m.body(fuselage_sections, nose=2) m.paint_where(lambda x, y, z: .25 < z < .55 and -14 < y < 12 and (y * 1.9) % 1 < .5, "#d8e6f0", emit=1) # windows m.paint_where(lambda x, y, z: y > 13 and z > .3, "#1b2430") # cockpit glass A face is coloured whole, so the edge of a painted patch follows the faces: more seg= / rings= / grid= (or a finer curve()) makes it crisper; a band narrower than one face is missed.
 - `mirror(axis='x', at=0.0)`  
   Add the mirror image of everything added so far, reflected across the plane axis = `at` (default x = 0): build one side of a symmetric thing, then mirror it. Faces are re-wound so the copy points outward too.
 - `radial(part, n=6, r=0.0, axis='z', at=(0, 0, 0), start=0.0)`  
   n copies of the Mesh `part` spaced evenly around `axis` through `at`, each pushed out by `r` first (along +X for axis z, +Y for axis x, +Z for axis y) and turned with its slot: spokes, bolts, blades, fins, chairs round a table, columns round a dome.
-- `build(name='mesh', ink=False, ink_angle=28.0, ink_color='#f2f2f2', uv=None, recalc=False, outward=True)`  
-  -> bpy mesh. ink=True adds outline geometry (material slots: 0 fill, 1 ink, 2 ink hull).
+- `build(name='mesh', ink=False, ink_angle=28.0, ink_color='#f2f2f2', uv=None, recalc=False, outward=True, ink_thin=False)`  
+  -> bpy mesh. ink=True adds outline geometry (material slots: 0 fill, 1 ink, 2 ink hull). Faces tagged thin (lattice bars) - and with ink_thin=True (the studio view) every slender part, measured - keep their outline a fraction of their own width on screen (vertex attribute ink_r, read by the ink shaders).
+
+## Surface (sk = m.skin() after a body / lathe / hull / wing: points ON it, crisp decals)
+
+```
+The skin of one body / lathe / hull / wing in a Mesh, as something to measure and to paint on: get it with
+`sk = m.skin()` right after the operator that made it. Everything goes in the SHAPE'S OWN coordinates (stations
+and heights as you wrote its sections) and comes out in the Mesh's coordinates (its at= / rot= applied).
+
+Where on the skin - every method takes the station `at` (metres along the shape's axis: a body's section `at`,
+a hull's y, a lathe's z, a wing's x (z for a vertical one)) plus ONE of:
+    angle=deg    round the axis, about the section's centre (a body clipped by floor= / ceil=: the middle of
+                 what is drawn): 0 = right side (+X for a body along Y), 90 = top, 180 = left, 270 / -90 =
+                 bottom (a lathe: 0 = +X, 90 = +Y); 0 .. 360 is one whole turn
+    height=z     on one side (side=1 right / -1 left) at that height (a body's z, a hull's z)
+    across=x     on the top (side=1) or the bottom (side=-1) at that sideways position (a wing: across = y,
+                 side 1 = upper surface)
+Queries (points are (x, y, z) tuples, ON the faces that are drawn):
+    sk.point(at, angle=90)            sk.point(at, height=.3, side=-1, out=.05)   (out = that far off the skin)
+    sk.normal(at, height=.3)          outward unit normal there
+    sk.top(at) / sk.bottom(at)        highest / lowest point of the section on its centre line
+    sk.side(at, height=None, side=1)  the flank at that height (default: the section's centre height)
+    sk.width(at) / sk.height(at)      full width / height of the section (m)
+    sk.range()                        (first, last) station
+Decals - thin painted patches that hug the skin with crisp edges (finely cut along the skin's own faces, lifted
+0.3 % of the local radius, at least 3.5 mm, so they never flicker; no outline ink). paint="#hex", emit=1 glows.
+side=0 paints both flanks. Each returns the Surface, so they chain:
+    sk.patch(outline, by="height", side=0)     any outline [(at, v), ...] (or a list of outlines); v is a height
+                                               (by="height"), an angle (by="angle") or a sideways x (by="across")
+    sk.row(12, -1.2, 4.2, height=.28, size=(.3, .36))   n rounded windows, centres evenly from station a to b
+    sk.band(6.1, 7.4, 20, 160, by="angle")     everything between two stations and two heights / angles; a bound
+                                               may be None (to the bottom / top) or a function of the station
+    sk.line([(1, -.4), (1, .6), (2, .6), (2, -.4)], .02, closed=True)   a seam / door line / trim strip
+        m.body(fuselage, nose=2); sk = m.skin()
+        sk.row(30, -10, 12, height=.35, size=(.25, .32), side=0, paint="#1b232c")         # cabin windows
+        sk.band(-12, 13, -.45, -.25, side=0, paint="#1d4f91")                             # cheat line
+        sk.band(-13, 14, None, -.9, side=0, paint="#8a8f96")                              # belly
+        m.wing(*sk.point(2, height=-.6, side=1), span=12, ...)                              # a wing root ON the skin
+Overlapping decals are stacked 2.5 mm apart in the order they are made. Cost: a window over 2 x 2 faces of the skin
+is ~4 small polygons (~20 triangles); a band costs about the faces it covers.
+```
+- `range()`  
+  (first, last) station of the skin.
+- `point(at, angle=None, height=None, across=None, side=1, out=0.0)`  
+  (x, y, z) on the skin at station `at` and angle= / height= (+side) / across= (+side); default angle 90 (the top). out = metres off the skin along its normal (negative: into it). sk.point(2.0, height=-.5, side=-1) # where the left wing root meets a fuselage
+- `normal(at, angle=None, height=None, across=None, side=1)`  
+  Outward unit normal (x, y, z) of the skin there (same arguments as point).
+- `top(at)`  
+  Highest point of the section at `at` on its centre line (the roof, the deck, a wing's upper surface).
+- `bottom(at)`  
+  Lowest point of the section at `at` on its centre line (the keel, the belly).
+- `side(at, height=None, side=1)`  
+  The flank at station `at`, height `height` (default the section's centre); side=1 right, -1 left.
+- `width(at)`  
+  Full width of the section at `at` (m, across).
+- `height(at)`  
+  Full height of the section at `at` (m).
+- `patch(outline, by=None, side=1, paint=None, emit=0.0, mirror=None)`  
+  Paint any outline on the skin: outline = [(at, v), ...] (or a list of such outlines), v read by `by` ("height" (default for body / hull), "angle" (default for lathe), "across" (default for wing)); side picks the flank (1 / -1; 0 = both) for height / across. Outlines from fillet / curve / arc_pts / rounded_rect work: sk.patch(arc_pts((3.0, .2), .18, 0, 360, 16)[:-1], side=0, paint="#222") # round portholes sk.patch([(6.2, 30), (7.3, 50), (7.3, 130), (6.2, 150)], by="angle", paint=GLASS) # a windscreen mirror (wings built with mirror=True: default True) paints the twin as well.
+- `row(n, start, end, height=None, angle=None, across=None, size=(0.3, 0.35), r=None, side=0, paint=None, emit=0.0, skip=())`  
+  n rounded rectangles (windows, portholes with r = half the size, vents, lamps) with their CENTRES evenly from station `start` to `end`, at height= (side 1 / -1 / 0 = both flanks) / angle= / across=. size = (along the axis (m), across it (m for height / across, degrees for angle)); r = corner radius (default 30 % of the smaller size). skip = indices to leave out (a door where window 7 would be). sk.row(10, -1.1, 4.0, height=.28, size=(.28, .34), paint="#1b232c")
+- `band(start, end, lo=None, hi=None, by=None, side=0, paint=None, emit=0.0, steps=24)`  
+  Everything between stations start .. end and between lo .. hi (heights for by="height", angles for "angle", sideways x for "across"). lo / hi may be numbers, None (= the bottom / top of the skin; by="angle": 0 .. lo + 360, all the way round) or functions of the station (a cheat line that sweeps up toward the tail: lo=lambda a: -.3 + .02 * max(a - 8, 0)). sk.band(-12, 13, -.45, -.25, paint="#1d4f91") # a stripe along both flanks sk.band(-14, 15, None, -1.0, paint="#9aa0a6") # the belly sk.band(6.2, 7.4, 25, 155, by="angle", paint=GLASS) # a windscreen band over the top
+- `line(path, width=0.02, by=None, side=1, closed=False, paint=None, emit=0.0)`  
+  A painted line of `width` (m) along path = [(at, v), ...]: door and panel shut lines, trim and chrome strips, seams, pinstripes, a waterline. closed=True for a loop (a door outline). With by="angle" the width is still in metres (converted with the local radius). sk.line(fillet([(.4, -.5), (1.4, -.5), (1.4, .55), (.4, .55)], .08), .012, closed=True, paint="#222")
 
 ## Model (what s.model returns: a Node, plus these)
 
@@ -530,6 +618,7 @@
 - `ink` = False  outline feature edges
 - `ink_color` = '#f2f2f2'  outline colour
 - `ink_width` = 1.5  outline width in px (constant on screen)
+- `ink_thin` = False  True: every slender part's outline stays a fraction of its width on screen
 - `glow` = 0.3  bloom strength around emissive things
 - `glow_size` = 0.35
 - `dof` = 2.8  default f-stop (None = everything sharp)
@@ -649,7 +738,8 @@
 
 - lamp(kind=): pendant floor desk street gas
 - room(walls=): any of n e s w (north = +Y)
-- car(kind=): sedan van truck police taxi
+- car(kind=): sedan van truck police taxi hatch suv pickup
+- airliner(kind=): narrow wide jumbo regional
 - cabin(walls=): left right both ''
 - boat(kind=): fishing ship sail
 - tree(kind=): round pine palm bare
@@ -693,6 +783,12 @@
 - `Path(points, smooth=True, closed=False)`  Arc-length parametrised polyline: .at(u) position, .dir(u) tangent, u in 0..1.  (xform.py)
 - `yaw_to(frm, to)`  Heading (deg) that makes a +Y-forward object at `frm` face `to`.  (xform.py)
 - `prop(fn=None, *, name=None)`  Decorator: `@prop` on `def thing(s, at=(0, 0), ...)` makes `s.thing(...)` available on every Scene.  (props.py)
+- `curve(points, n=None, closed=False)`  Smooth curve THROUGH the points (centripetal Catmull-Rom: no loops, no overshoot at tight turns), resampled to about `n` points in all (default 8 per span; spans get points in proportion to their length; every given point is kept).  (shape.py)
+- `fillet(points, r, n=4, closed=True)`  Round the corners of a polygon (closed=True) or polyline with true circular arcs of radius `r` (one number, or one per point - 0 keeps that corner sharp; the ends of an open polyline always stay).  (shape.py)
+- `arc_pts(center=(0, 0), r=1.0, a0=0.0, a1=180.0, n=12)`  n+1 points on a circle (r = number) or ellipse (r = (rx, ry)) around `center`, from angle a0 to a1 in degrees (0 = +x, counter-clockwise; a1 < a0 runs clockwise).  (shape.py)
+- `mirror_pts(points, axis='x')`  Whole symmetric outline from one half: the points, then their mirror image in reverse order.  (shape.py)
+- `notch(outline, center, r, n=12)`  Cut a circular bite of radius `r` round `center` out of a closed 2D outline: the stretch of edge inside the circle is replaced by the arc of the circle that lies inside the outline.  (shape.py)
+- `rounded_rect(cx, cy, w, h, r=None, n=3)`  Outline of a w x h rectangle centred on (cx, cy) with corners rounded by r (default 30 % of the short side).  (shape.py)
 - `box(size=(1, 1, 1), **kw)`  (geom.py)
 - `cyl(r=0.5, h=1.0, **kw)`  (geom.py)
 - `cone(r=0.5, h=1.0, **kw)`  (geom.py)
@@ -726,4 +822,20 @@
 - `python -m umbra check`  measure flicker in a rendered video
 - `python -m umbra api`  signatures and every name you can pass (colours, eases, looks, poses, kinds, anchors...): python -m umbra api trail
 - `python -m umbra doctor`  check the toolchain
-- `python -m umbra view`  one thing on its own: front, side, back, top and two 3/4 views on one sheet, with its size, anchors and parts (python -m umbra view car | model.glb | props.py:lantern)
+- `python -m umbra view`  one thing on its own, lit to judge its form: side, front, back, top and two 3/4 views on one sheet, with its size, triangles, anchors and parts; close-ups, one view full size, a check of its real dimensions and a comparison with a reference picture (python -m umbra view car | model.glb | props.py:lantern)
+
+  ```
+  python -m umbra view airliner                          # the sheet: side, front, back, top (orthographic, cropped tight,
+  python -m umbra view props.py:guitar scale=1.0         # your prop function (key=value = its arguments)
+  python -m umbra view car --tile side                   # one view, full size -> out/view_car_side.jpg
+  python -m umbra view car --zoom wheel_fl               # close-up of a part / an anchor (nose,1.5) / a box x0,y0,z0,x1,y1,z1
+  python -m umbra view airliner --expect length=70.66 span=64.4 height=19.4      # real dimensions -> OK / MISMATCH lines
+  python -m umbra view props.py:loco --against ref/loco_side.png --side side     # silhouette vs a reference picture
+  ```
+- `python -m umbra trace`  a reference picture (side drawing, blueprint, plan, silhouette, photo) -> its outline as a polygon in metres, or heights / widths at stations (--profile), ready to paste; python -m umbra trace car_side.png --length 4.44
+
+  ```
+  python -m umbra trace car_side.png --length 4.44                  # the subject's extent along the picture's horizontal
+  python -m umbra trace guitar.png --height 1.02                    # ... or along its vertical
+  python -m umbra trace plan.png --scale 120,880,1460,880=12.5      # two pixels (x0,y0,x1,y1) 12.5 m apart (a scale bar)
+  ```

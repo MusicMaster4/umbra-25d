@@ -14,6 +14,7 @@ import bpy
 from .colors import lin
 
 _N = "ShaderNode"
+INK_THIN = (0.15, 0.35)   # slender parts: crease line / silhouette at most this fraction of the part's radius wide
 # the materials a scene asks for by name (mat=...): `python -m umbra api mat`
 MATERIALS = {"clay": "lit, matte (the default)", "satin": "lit, a soft sheen", "gloss": "lit, shiny (mirrors lights)",
              "metal": "lit, metallic", "glass": "lit, see-through", "water": "rippling glossy water surface",
@@ -187,6 +188,12 @@ class Materials:
         k = nt.nodes.new(_N + "Value"); k.name = "ink_k"; k.outputs[0].default_value = 0.0012
         k0 = nt.nodes.new(_N + "Value"); k0.name = "ink_k0"; k0.outputs[0].default_value = 0.0
         w = _math(nt, "ADD", _math(nt, "MULTIPLY", cam.outputs["View Distance"], k.outputs[0]), k0.outputs[0])
+        # a slender part (vertex attribute ink_r = its radius, 0 = none): the line never wider than a fraction of it,
+        # so bars a few pixels wide are not swallowed by their own outline (crease lines thinner than the silhouette)
+        r = _attr(nt, "ink_r", "GEOMETRY").outputs["Fac"]
+        cap = _math(nt, "ADD", _math(nt, "MULTIPLY", r, INK_THIN[1 if cull else 0]),
+                    _math(nt, "MULTIPLY", _math(nt, "LESS_THAN", r, 1e-9), 1e6))
+        w = _math(nt, "MINIMUM", w, cap)
         vm = nt.nodes.new(_N + "VectorMath")
         vm.operation = "SCALE"
         nt.links.new(d.outputs["Vector"], vm.inputs[0]); nt.links.new(w, vm.inputs["Scale"])

@@ -27,16 +27,42 @@ SKIP_MATS = ("sky", "beam", "stroke", "ink", "ink_hull", "water", "ui", "ui_stro
 MAX_POLYS = 20000       # denser meshes (terrain, crowds, imported models) are curved surfaces, not planes to share
 
 
+_MESH_CACHE = {}        # geometry key of a mesh datablock -> its faces (see _polys); shared by every node using it
+
+
+def _mesh_key(me):
+    """A key that is the same for every node using one mesh datablock, and changes when its geometry does (a
+    datablock freed and another made at the same address with other coordinates gets another key)."""
+    import zlib
+    nv, npoly, nl = len(me.vertices), len(me.polygons), len(me.loops)
+    co = np.empty(nv * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    lv = np.empty(nl, dtype=np.int32)
+    me.loops.foreach_get("vertex_index", lv)
+    return (me.as_pointer(), nv, npoly, nl, zlib.crc32(co.tobytes()), zlib.crc32(lv.tobytes()))
+
+
 def _polys(node):
     """Local-space faces of a mesh node, outline hulls left out: (vertex-index arrays, coordinates, area vectors
-    (normal * area, by Newell's sum), a point on each face). Cached."""
+    (normal * area, by Newell's sum), a point on each face, how each face looks, the faces' vertex indices padded to
+    one width (for box sums)). Read once per mesh datablock: twenty cars sharing one mesh share one table."""
     if hasattr(node, "_zf_polys"):
         return node._zf_polys
     me = node.obj.data
+    key = _mesh_key(me)
+    hit = _MESH_CACHE.get(key)
+    if hit is None:
+        hit = _MESH_CACHE[key] = _read_polys(me)
+        if len(_MESH_CACHE) > 4096:                               # (a long session: forget the oldest)
+            _MESH_CACHE.pop(next(iter(_MESH_CACHE)))
+    node._zf_polys = hit
+    return hit
+
+
+def _read_polys(me):
     nv, npoly = len(me.vertices), len(me.polygons)
     if npoly == 0 or npoly > MAX_POLYS:
-        node._zf_polys = ([], np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3)), [])
-        return node._zf_polys
+        return ([], np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3)), [], np.zeros((0, 1), dtype=np.int64))
     co = np.empty(nv * 3, dtype=np.float64)
     me.vertices.foreach_get("co", co)
     co = co.reshape(-1, 3)
@@ -52,23 +78,27 @@ def _polys(node):
             me.attributes["emit"].data.foreach_get("value", emit)
     except Exception:
         pass
-    faces, av, pt, look = [], [], [], []
-    for fi, (s0, n, k) in enumerate(zip(start, total, mi)):
-        if k != 0 or n < 3:
-            continue
-        f = lv[s0:s0 + n]
-        q = co[f]
-        a = 0.5 * np.cross(q, np.roll(q, -1, axis=0)).sum(axis=0)                # area vector
-        ar = float(np.linalg.norm(a))
-        if ar < MIN_FACE * 0.05:
-            continue
-        if float(np.abs((q - q[0]) @ (a / ar)).max()) > EPS:                     # a warped face has no single plane
-            continue
-        faces.append(f); av.append(a); pt.append(q.mean(axis=0))
-        pr = paint[fi]                                           # how the face looks, as far as the mesh decides it
-        look.append((tuple(np.round(pr[:3], 3).tolist()) if pr[3] > 0.5 else None, bool(emit[fi] > 0)))
-    node._zf_polys = (faces, co, np.array(av).reshape(-1, 3), np.array(pt).reshape(-1, 3), look)
-    return node._zf_polys
+    # every face's area vector and flatness at once, faces of one corner count together
+    A = np.zeros((npoly, 3)); P = np.zeros((npoly, 3)); flat = np.zeros(npoly, bool)
+    use = (mi == 0) & (total >= 3)
+    for n in np.unique(total[use]):
+        fi = np.nonzero(use & (total == n))[0]
+        q = co[lv[start[fi][:, None] + np.arange(n)[None, :]]]          # (k, n, 3)
+        a = 0.5 * np.cross(q, np.roll(q, -1, axis=1)).sum(axis=1)
+        ar = np.linalg.norm(a, axis=1)
+        ok = ar >= MIN_FACE * 0.05
+        dev = np.abs(np.einsum("knj,kj->kn", q - q[:, :1], a / np.maximum(ar, 1e-300)[:, None])).max(axis=1)
+        ok &= dev <= EPS                                                 # a warped face has no single plane
+        A[fi], P[fi], flat[fi] = a, q.mean(axis=1), ok
+    keep = np.nonzero(flat)[0]
+    faces = [lv[start[fi]:start[fi] + total[fi]] for fi in keep]
+    width = int(total[keep].max()) if len(keep) else 1
+    pad = np.empty((len(keep), width), dtype=np.int64)
+    for r, f in enumerate(faces):
+        pad[r, :len(f)] = f
+        pad[r, len(f):] = f[0]
+    look = [(tuple(np.round(paint[fi, :3], 3).tolist()) if paint[fi, 3] > 0.5 else None, bool(emit[fi] > 0)) for fi in keep]
+    return (faces, co, A[keep].reshape(-1, 3), P[keep].reshape(-1, 3), look, pad)
 
 
 class _Table:
@@ -79,7 +109,8 @@ class _Table:
         N, D, S, LO, HI = [], [], [], [], []
         self.node, self.face, self.world, self.mats = [], [], {}, {}
         for nd, m in entries:
-            faces, co, av, pt, look = _polys(nd)
+            faces, co, av, pt, look = _polys(nd)[:5]
+            pad = _pad(nd)
             if not faces:
                 continue
             W = m[:3, :3]
@@ -104,8 +135,8 @@ class _Table:
             first = np.argmax(np.abs(n) > 1e-6, axis=1)
             sg = np.sign(n[np.arange(len(n)), first])
             sg[sg == 0] = 1.0
-            lo = np.array([w[faces[i]].min(axis=0) for i in keep])
-            hi = np.array([w[faces[i]].max(axis=0) for i in keep])
+            wk = w[pad[keep]]                                    # (k, corners, 3)
+            lo, hi = wk.min(axis=1), wk.max(axis=1)
             N.append(n * sg[:, None]); D.append(d * sg); S.append(sg); LO.append(lo); HI.append(hi)
             self.node += [nd] * len(keep)
             self.face += [int(i) for i in keep]
@@ -126,6 +157,78 @@ class _Table:
     def poly(self, i):
         nd = self.node[i]
         return self.world[id(nd)][_polys(nd)[0][self.face[i]]]
+
+
+def _pad(nd):
+    """The padded face index array of _polys (a table handed over by hand without it: made here)."""
+    P = _polys(nd)
+    if len(P) > 5:
+        return P[5]
+    faces = P[0]
+    width = max((len(f) for f in faces), default=1)
+    return np.array([list(f) + [f[0]] * (width - len(f)) for f in faces], dtype=np.int64).reshape(len(faces), width)
+
+
+def _pairs_within(M):
+    """Every pair (i < j) of faces of table M in one plane cell, within EPS and with overlapping boxes - _pairs for
+    each cell with itself, but the many small cells done in a few array operations instead of one call each."""
+    out, small = [], {}
+    for g in M.cells.values():
+        k = len(g)
+        if k < 2:
+            continue
+        if k > 96:
+            out += _pairs_big(M, np.asarray(g))
+        else:
+            small.setdefault(k, []).append(g)
+    for k, gs in small.items():
+        G = np.array(gs)
+        iu = np.triu_indices(k, 1)
+        I, J = G[:, iu[0]].ravel(), G[:, iu[1]].ravel()
+        for c0 in range(0, len(I), 200000):
+            i, j = I[c0:c0 + 200000], J[c0:c0 + 200000]
+            m = np.abs(M.d[i] - M.d[j]) <= EPS
+            m &= (M.lo[i] < M.hi[j] + EPS).all(axis=1) & (M.lo[j] < M.hi[i] + EPS).all(axis=1)
+            out += list(zip(i[m].tolist(), j[m].tolist()))
+    return out
+
+
+def _pairs_big(M, g):
+    """_pairs(M, g, M, g, True) for a big cell (a city's roofs, a terrain): the faces sorted into EPS-thick slices by
+    plane offset - a face can only pair with its own slice and the next - and, in each slice, swept along x (sort by
+    the left edge of the box: only the faces starting before a face's right edge can overlap it)."""
+    b = np.floor(M.d[g] / EPS).astype(np.int64)
+    order = np.argsort(b, kind="stable")
+    g, b = g[order], b[order]
+    ub, first = np.unique(b, return_index=True)
+    last = np.append(first[1:], len(b))
+    out = []
+    for u in range(len(ub)):
+        lo_, hi_ = first[u], last[u]
+        if u + 1 < len(ub) and ub[u + 1] == ub[u] + 1:
+            hi_ = last[u + 1]
+        X = g[lo_:hi_]
+        mine = np.zeros(len(X), bool)
+        mine[:last[u] - first[u]] = True                         # the slice itself; the rest is the next slice
+        if len(X) < 2:
+            continue
+        o = np.argsort(M.lo[X, 0], kind="stable")
+        X, mine = X[o], mine[o]
+        lx = M.lo[X, 0]
+        end = np.searchsorted(lx, M.hi[X, 0] + EPS, side="right")
+        cnt = np.maximum(end - np.arange(1, len(X) + 1), 0)
+        tot = int(cnt.sum())
+        if not tot:
+            continue
+        ii = np.repeat(np.arange(len(X)), cnt)
+        jj = ii + 1 + (np.arange(tot) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+        keep = mine[ii] | mine[jj]
+        i, j = X[ii[keep]], X[jj[keep]]
+        m = np.abs(M.d[i] - M.d[j]) <= EPS
+        m &= (M.lo[i] < M.hi[j] + EPS).all(axis=1) & (M.lo[j] < M.hi[i] + EPS).all(axis=1)
+        i, j = i[m], j[m]
+        out += list(zip(np.minimum(i, j).tolist(), np.maximum(i, j).tolist()))
+    return out
 
 
 def _pairs(A, ia, B, ib, same):
@@ -259,10 +362,16 @@ def find(scene, nodes, times, ground=None):
             if la is not None and lb is not None and fa[0] is not None and fa == fb and la[0] == lb[0] and la[2:] == lb[2:]:
                 return                                             # both painted the same colour: the object colour does not show
         n = A.n[i]
+        # really one plane: each face's centre within EPS of the other's plane. (The offsets d compared first are
+        # measured from the world origin: two facets of a curved skin a few tenths of a degree apart - decal pieces
+        # lifted onto neighbouring facets - have nearly equal d far from the origin without sharing a plane.)
+        pa, pb = A.poly(i), B.poly(j)
+        if abs(float(pb.mean(axis=0) @ n) - A.d[i]) > EPS or abs(float(pa.mean(axis=0) @ B.n[j]) - B.d[j]) > EPS:
+            return
         if A.s[i] != B.s[j]:                                       # back to back: only a sheet shows through
             if a is b or min(_thickness(a, A.mats[id(a)], n), _thickness(b, B.mats[id(b)], n)) > THIN:
                 return
-        ar, c = _overlap(A.poly(i), B.poly(j), n)
+        ar, c = _overlap(pa, pb, n)
         if ar <= 0:
             return
         if A.s[i] == B.s[j] and any(buried(X, c, A, i) for X in {id(A): A, id(B): B, id(S): S}.values()):
@@ -293,10 +402,8 @@ def find(scene, nodes, times, ground=None):
         return False
 
     def within(M, t0, t1):
-        for g in M.cells.values():
-            if len(g) > 1:
-                for i, j in _pairs(M, g, M, g, True):
-                    judge(M, i, M, j, t0, t1)
+        for i, j in _pairs_within(M):
+            judge(M, i, M, j, t0, t1)
 
     def visible(n, t):
         return n.eff_vis(t) and n.eff_alpha(t) >= 0.02

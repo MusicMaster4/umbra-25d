@@ -103,7 +103,9 @@ void main() {
   vec3 wn = normalize(mat3(M) * ln);
   if (kind == 9 || kind == 10) {                       /* outline: pushed out by a constant number of pixels */
     float vd = campos.w > 0.5 ? 0.0 : length(campos.xyz - wp);
-    wp += mat3(M) * (aux * (vd * ink.x + ink.y));
+    float w = vd * ink.x + ink.y;
+    if (misc.w > 0.0) w = min(w, misc.w * (kind == 9 ? 0.15 : 0.35));   /* slender part (materials.INK_THIN) */
+    wp += mat3(M) * (aux * w);
   }
   if (kind == 12 && pb.y > 0.0) {                      /* water swell */
     float e = 0.35;

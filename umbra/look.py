@@ -43,6 +43,8 @@ class Look:
         self.ink = False                # outline feature edges
         self.ink_color = "#f2f2f2"      # outline colour
         self.ink_width = 1.5            # outline width in px (constant on screen)
+        self.ink_thin = False           # True: every slender part's outline stays a fraction of its width on screen
+                                        # (the studio view); lattice bars always do
         # -- lens & post
         self.glow = 0.3                 # bloom strength around emissive things
         self.glow_size = 0.35

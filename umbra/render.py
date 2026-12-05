@@ -445,6 +445,9 @@ def run(a):
             rows = physics.merge(rows, [])
         print("UMBRA_PHYS " + json.dumps(dict(rows=rows, info=info, name=cls.__name__, fps=fps)))
         return
+    if mode == "view":                                     # `python -m umbra view`: see umbra/view.py
+        from umbra import view
+        return view.run(cls, a)
     if mode == "live_bake":
         return _live_bake(cls, a)
     if mode == "live":

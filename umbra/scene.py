@@ -147,7 +147,7 @@ class Scene(OverlayMixin, KitMixin, FxMixin):
         name = name or "obj"
         if isinstance(mesh, Mesh):
             # (the live renderer neither culls nor shades unlit things, so their winding does not need fixing)
-            me = mesh.build(name, ink=bool(ink), ink_color=L.ink_color, outward=not (self._capture and not getattr(self, "_measure", False) and mat in FLAT_MATS and not ink))
+            me = mesh.build(name, ink=bool(ink), ink_color=L.ink_color, ink_thin=bool(getattr(L, "ink_thin", False)), outward=not (self._capture and not getattr(self, "_measure", False) and mat in FLAT_MATS and not ink))
         else:
             me = mesh
             ink = False

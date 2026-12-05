@@ -191,6 +191,24 @@ class Node:
         self.__dict__.setdefault("_hangs", []).append((support, float(t), None if out is None else float(out), float(tol)))
         return self
 
+    def expect(self, src=None, tol=0.02, **dims):
+        """Declare the real thing's dimensions (metres), so lint and `umbra view` measure the model against them:
+        node.expect(length=70.66, span=64.4, height=19.4, src="https://...").  length / long / depth = its y extent,
+        span / width / beam = x, height / tall = z, diameter = x; any other name says where to measure it:
+        wheelbase=(2.7, "axle_f-axle_r") (distance between two anchors), rotor=(13.0, "rotor:x") (a part's x extent;
+        "rotor" alone = its largest extent), mast=(30.0, "z") (the whole thing along z). Measured in the node's own
+        frame (its rotation in the scene does not count), at t=0. tol = allowed error as a fraction (at least 2 cm).
+        lint / sheet / render print a "size?" warning for each one that is off; view prints all of them."""
+        from .refcheck import specs_from_kw
+        if not dims:
+            raise ValueError("expect(): give at least one dimension, e.g. node.expect(length=4.69, width=1.82, height=1.44)")
+        first = "_expect" not in self.__dict__
+        self.__dict__.setdefault("_expect", []).append(dict(specs=specs_from_kw(dims), src=src, tol=float(tol)))
+        if first and hasattr(self.scene, "_post"):
+            from .view import check_declared
+            self.scene._post.append(lambda B, n=self: check_declared(n.scene, n))     # once built, before baking
+        return self
+
     def drive(self, pos=None, rot=None, scale=None):
         """Drive the transform with functions of time: node.drive(pos=lambda t: (x, y, z), rot=lambda t: (p, r, yaw)).
         pos is in the PARENT's space (world when there is no parent); rot is (pitch_x, roll_y, yaw_z) in degrees (a

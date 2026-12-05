@@ -177,6 +177,7 @@ def _mesh_arrays(me):
     paint = attr("paint", 4, "color")
     emit = attr("emit", 1, "value")
     inkd = attr("ink_d", 3, "vector")
+    inkr = attr("ink_r", 1, "value")
     mi = np.empty(npoly, dtype=np.int32); me.polygons.foreach_get("material_index", mi)
     u = np.zeros(nt * 3, dtype=np.float32)
     if len(me.uv_layers):
@@ -188,7 +189,8 @@ def _mesh_arrays(me):
     return dict(pos=co[vi], nrm=cn.reshape(-1, 3)[tl], vi=vi, slot=mi[poly], u=u, gen=gen[vi],
                 paint=paint if paint is not None else np.zeros((n, 4), np.float32),
                 emit=emit[:, 0] if emit is not None else np.zeros(n, np.float32),
-                inkd=inkd if inkd is not None else np.zeros((n, 3), np.float32))
+                inkd=inkd if inkd is not None else np.zeros((n, 3), np.float32),
+                inkr=inkr[:, 0] if inkr is not None else None)
 
 
 class Static:
@@ -258,6 +260,8 @@ class Static:
             v[:, 10], v[:, 11], v[:, 12], v[:, 13] = idx, kinds, A["emit"], A["u"]
             ink = (kinds == 9) | (kinds == 10)
             v[:, 14:17] = np.where(ink[:, None], A["inkd"], A["gen"])
+            if A.get("inkr") is not None:                # ink of a slender part: its radius (in place of u)
+                v[:, 13] = np.where(ink, A["inkr"], v[:, 13])
             hull = kinds == 10
             if skinned:
                 W, bones = weights[me.as_pointer()] if person else _vgroup_weights(o, arm)

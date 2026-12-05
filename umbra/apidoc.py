@@ -16,6 +16,8 @@ API_SOURCES = [("Scene - objects, people, lights, strokes", "scene.py", "Scene")
                ("Scene - fx & graphics", "fx.py", "FxMixin"), ("Scene - words & overlay", "overlay.py", "OverlayMixin"),
                ("Node (everything you add)", "node.py", "Node"), ("LightNode", "node.py", "LightNode"),
                ("Person", "people.py", "Person"), ("Camera (s.cam)", "camera.py", "Camera"), ("Mesh builder", "geom.py", "Mesh"),
+               ("Surface (sk = m.skin() after a body / lathe / hull / wing: points ON it, crisp decals)", "geom.py", "Surface",
+                ("surface", "skin", "decal", "decals")),
                ("Model (what s.model returns: a Node, plus these)", "models.py", "Model")]
 _SKIP = ("bake", "setup", "state", "local", "matrix")
 
@@ -156,9 +158,13 @@ class Section:
 
 def _methods():
     out = []
-    for title, fname, cls in API_SOURCES:
+    for title, fname, cls, *kws in API_SOURCES:
         node = _class(fname, cls)
         rows = []
+        if kws:                                        # a class with its own section: its docstring first (the how-to)
+            doc = (ast.get_docstring(node) or "").strip()
+            if doc:
+                rows.append(Entry([], "```\n" + doc + "\n```", doc))
         for fn in node.body:
             if not isinstance(fn, ast.FunctionDef) or fn.name.startswith("_") or fn.name in _SKIP:
                 continue
@@ -167,7 +173,7 @@ def _methods():
             doc = (ast.get_docstring(fn) or "").strip()
             line = f"- `{fn.name}({sig})`" + (f"  \n  {' '.join(doc.split())}" if doc else "")
             rows.append(Entry([fn.name], line))
-        out.append(Section(title, (), rows, legacy=True))
+        out.append(Section(title, kws[0] if kws else (), rows, legacy=True))
     return out
 
 
@@ -399,7 +405,7 @@ def _helpers():
             shown = al.asname or al.name
             if isinstance(d, ast.FunctionDef):
                 rows.append(Entry([shown], f"- `{shown}({_sig(d, drop=())})`" + (f"  {_doc(d, True)}" if _doc(d) else "") + f"  ({fname})"))
-            elif isinstance(d, ast.ClassDef) and shown not in ("Scene", "Node", "LightNode", "Mesh"):
+            elif isinstance(d, ast.ClassDef) and shown not in ("Scene", "Node", "LightNode", "Mesh") + tuple(s[2] for s in API_SOURCES):
                 init = next((f for f in d.body if isinstance(f, ast.FunctionDef) and f.name == "__init__"), None)
                 rows.append(Entry([shown], f"- `{shown}({_sig(init) if init else ''})`" + (f"  {_doc(d, True)}" if _doc(d) else "") + f"  ({fname})"))
     return Section("Helpers (from umbra import *)", ("helper", "helpers", "import", "functions"), rows)
@@ -408,6 +414,7 @@ def _helpers():
 def _commands():
     """The CLI's commands with their one-line help, read from cli.py's add_parser calls."""
     tree, _ = _src("cli.py")
+    env = _consts("cli.py")
     rows = []
     for n in ast.walk(tree):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "add_parser" and n.args:
@@ -416,7 +423,14 @@ def _commands():
                 hlp = next((ast.literal_eval(k.value) for k in n.keywords if k.arg == "help"), "")
             except (ValueError, SyntaxError):
                 continue
-            rows.append((n.lineno, Entry([name], f"- `python -m umbra {name}`  {' '.join(str(hlp).split())}")))
+            line = f"- `python -m umbra {name}`  {' '.join(str(hlp).split())}"
+            desc = next((k.value for k in n.keywords if k.arg == "description"), None)
+            desc = env.get(desc.id) if isinstance(desc, ast.Name) else None
+            if isinstance(desc, str) and not isinstance(desc, _Code):   # the usage examples of its --help
+                ex = [ln.rstrip() for ln in desc.splitlines() if ln.strip().startswith("python -m umbra")]
+                if ex:
+                    line += "\n\n  ```\n" + "\n".join("  " + ln.strip() for ln in ex) + "\n  ```"
+            rows.append((n.lineno, Entry([name], line)))
     rows = [e for _, e in sorted(rows, key=lambda r: r[0])]
     return Section("Commands (python -m umbra <command> --help for the options)", ("command", "commands", "cli"), rows)
 
@@ -468,7 +482,7 @@ def text(query=None, scene=None):
     if "." in q and not q.replace(".", "").isdigit():  # Mesh.cyl, s.cam.frame, node.roll -> the last name, its class first
         pre, q = q.rsplit(".", 1)
         pre = pre.rsplit(".", 1)[-1]
-        pre = {"s": "scene", "cam": "camera", "p": "person", "m": "mesh", "n": "node"}.get(pre, pre)
+        pre = {"s": "scene", "cam": "camera", "p": "person", "m": "mesh", "n": "node", "sk": "surface"}.get(pre, pre)
         secs = sorted(secs, key=lambda sec: 0 if sec.title.lower().startswith(pre) else 1)
     word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(q) + r"(?![A-Za-z0-9_])", re.I)
     exact, part, mention, whole = [], [], [], []

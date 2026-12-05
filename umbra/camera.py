@@ -37,10 +37,32 @@ def _aim(x):
     return _target(x)
 
 
-def _extent(x, t):
+_HULL = {}
+
+
+def _hull_pts(obj):
+    """A mesh's extreme vertices (local) along 96 directions: what its silhouette is made of from any side - a
+    few hundred points instead of thousands, much tighter than its bounding box (a wing's tips, not a box)."""
+    key = (obj.data.as_pointer(), len(obj.data.vertices))
+    got = _HULL.get(key)
+    if got is None:
+        co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+        obj.data.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3).astype(float)
+        k = np.arange(96) + 0.5
+        phi, z = k * math.pi * (3 - math.sqrt(5)), 1 - 2 * k / 96
+        r = np.sqrt(1 - z * z)
+        D = np.stack([r * np.cos(phi), r * np.sin(phi), z], axis=1)
+        idx = np.unique(np.argmax(co @ D.T, axis=0))
+        got = _HULL[key] = co[idx]
+    return got
+
+
+def _extent(x, t, fine=False):
     """World points whose bounding box is what `x` occupies at time t: a person's whole body in its current pose
     (soles to the top of the head, with a little flesh around the joints), a mesh node's bounding box (with its
-    children), a group's children; a point / anchor stays a point."""
+    children), a group's children; a point / anchor stays a point. fine=True: a mesh node's extreme vertices
+    instead of its box corners (frame(over=...): a shot that turns round the thing fits what is really there)."""
     if _is_person(x):
         k = float(getattr(x, "height", 1.75)) / 1.75
         pts = []
@@ -73,18 +95,34 @@ def _extent(x, t):
             co = co.reshape(-1, 3)
             lo, hi = co.min(axis=0), co.max(axis=0)
             m = x.matrix(t)
-            for cx in (lo[0], hi[0]):
+            if fine:
+                pts.extend(_hull_pts(obj) @ m[:3, :3].T + m[:3, 3])
+            for cx in ([] if fine else (lo[0], hi[0])):
                 for cy in (lo[1], hi[1]):
                     for cz in (lo[2], hi[2]):
                         pts.append(m[:3, :3] @ np.array([cx, cy, cz], float) + m[:3, 3])
         for ch in getattr(x, "children", ()):
             if getattr(ch, "is_overlay", False) or type(ch).__name__ in ("PartNode", "Particle", "LightNode"):
                 continue
-            pts.extend(_extent(ch, t))
+            pts.extend(_extent(ch, t, fine))
         if not pts:
             pts.append(x.world(t))
         return np.array(pts, dtype=float).reshape(-1, 3)
     return np.array([_target(x)(t)], dtype=float)
+
+
+def _aim_shift(aim, t):
+    """frame(over=...): the look point's shift at time t, a smooth curve (Catmull-Rom) through the sampled shifts."""
+    ts = sorted(aim)
+    if len(ts) == 1 or t <= ts[0]:
+        return np.asarray(aim[ts[0]], float)
+    if t >= ts[-1]:
+        return np.asarray(aim[ts[-1]], float)
+    k = max(i for i in range(len(ts) - 1) if ts[i] <= t)
+    p = [np.asarray(aim[ts[min(max(j, 0), len(ts) - 1)]], float) for j in (k - 1, k, k + 1, k + 2)]
+    u = (t - ts[k]) / (ts[k + 1] - ts[k])
+    return 0.5 * (2 * p[1] + (p[2] - p[0]) * u + (2 * p[0] - 5 * p[1] + 4 * p[2] - p[3]) * u * u
+                  + (3 * p[1] - p[0] - 3 * p[2] + p[3]) * u ** 3)
 
 
 class Camera:
@@ -208,7 +246,8 @@ class Camera:
         A person counts with the whole body in its pose at that moment, a prop with its bounding box, a point as a point.
         over=(t0, t1): fit them over that whole span instead of one instant - things that move stay in, and so they do
         through whatever the camera does in the span (an orbit / push / to declared after or before this call): the
-        shot is pulled back until every target is inside the frame at every moment of the span.
+        shot is pulled back until every target is inside the frame at every moment of the span, and the aim follows
+        the middle of the picture, so the subject stays centred all the way round.
         The shot is worked out when the film is evaluated, so later calls (poses, walks) are taken into account."""
         tt = 0.0 if t is None else t + dur
         targets = list(targets)
@@ -228,7 +267,7 @@ class Camera:
                     o1 = min(cut) - 1.0 / self.scene.fps
                 n_s = int(min(max((o1 - o0) / 0.25 + 1, 2), 25)) if o1 > o0 else 1
                 samples = [o0 + (o1 - o0) * i / max(n_s - 1, 1) for i in range(n_s)]
-                per = {s_: np.vstack([_extent(x, s_) for x in targets]) for s_ in samples}
+                per = {s_: np.vstack([_extent(x, s_, fine=True) for x in targets]) for s_ in samples}
                 pts = np.vstack(list(per.values()))
             lo, hi = pts.min(axis=0), pts.max(axis=0)
             c = (lo + hi) / 2
@@ -246,7 +285,8 @@ class Camera:
                     d = max(d, depth + abs(float(np.dot(r, right))) * margin / th, depth + abs(float(np.dot(r, up))) * margin / tv)
                 return c + back * d
             fwd = -back
-            for _ in range(3):                   # aim at the middle of what the frame shows, not just of the box
+            # over a span (an orbit, a push): aim at the middle of the thing itself - the shot turns round that
+            for _ in range(3 if over is None else 0):    # aim at the middle of what the frame shows, not just the box
                 pos = place(c)
                 x_, y_ = [], []
                 for p in pts:                    # where every point lands on the image (tan units)
@@ -259,14 +299,16 @@ class Camera:
                 c = c + right * ox * dist + up * oy * dist
             memo.append((place(c), c))
             if over is not None:
-                self._fit_span(memo, per, margin)
+                self._fit_span(memo, per, margin, aim)
             return memo[0]
+        aim = {}                                 # over=: how far the aim moves off the centre at each sampled moment
 
         def P(u, start):
             return solve()[0]
 
         def C(_t):
-            return solve()[1]
+            c = solve()[1]
+            return c + _aim_shift(aim, _t) if aim else c
         t0 = 0.0 if t is None else float(t)
         if t is not None and dur <= 0:
             self.cut(t0, look=C, lens=lens)
@@ -284,10 +326,13 @@ class Camera:
             self.pos.fn(P, t0 + dur, 1e6, "linear")
         return self
 
-    def _fit_span(self, memo, per, margin):
-        """frame(over=...): pull the solved shot back (along the line from its centre) until the points of every
-        sampled moment are inside the frame of the camera as it really is at that moment - orbits, pushes and lens
-        changes included. Works on copies of the camera's tracks, so nothing is evaluated half-built."""
+    def _fit_span(self, memo, per, margin, aim):
+        """frame(over=...): move the solved shot back or in (along the line from its centre) until the points of every
+        sampled moment are just inside the frame (by `margin`) of the camera as it really is at that moment - orbits,
+        pushes and lens changes included: the tightest moment fills the frame, none clips. The aim follows the
+        middle of the picture at every moment (`aim`: sample time -> shift of the look point), so a thing seen close
+        up in perspective, whose near end looms larger as the shot turns, stays centred. Works on copies of the
+        camera's tracks, so nothing is evaluated half-built."""
         import copy
 
         def fresh(tr):
@@ -297,10 +342,11 @@ class Camera:
         real = (self.pos, self.look, self.lens, self.ortho, self.roll)
         W, H = self.scene.W, self.scene.H
         base, prev = memo[0], None
+        aim.update({s_: np.zeros(3) for s_ in per})
         try:
-            for _ in range(10):
+            for it in range(28):
                 self.pos, self.look, self.lens, self.ortho, self.roll = [fresh(tr) for tr in real]
-                worst = 0.0
+                worst, moved = 0.0, {}
                 for s_, pts in per.items():
                     st = self._state(s_)
                     if st["ortho"] > 0:                      # an orthographic view does not get wider by backing off
@@ -313,11 +359,28 @@ class Camera:
                     if float(zc.min()) < 1e-3:               # something behind the camera
                         worst = max(worst, 2.0)
                         continue
-                    worst = max(worst, float(max((np.abs(xc) / zc).max() / th, (np.abs(yc) / zc).max() / tv)) * margin)
-                if worst <= 1.002:
+                    xx, yy = xc / zc, yc / zc
+                    worst = max(worst, float(max(np.abs(xx).max() / th, np.abs(yy).max() / tv)) * margin)
+                    ox, oy = float(xx.max() + xx.min()) / 2, float(yy.max() + yy.min()) / 2
+                    if abs(ox) > 0.004 * th or abs(oy) > 0.004 * tv:
+                        # off the middle of the picture: turn the aim onto it (the look point moves across the view)
+                        dist = float(np.linalg.norm(self.look.at(s_) - st["pos"]))
+                        moved[s_] = (m[:3, 0] * ox + m[:3, 1] * oy) * dist
+                if it < 20 and moved and worst <= 2.0:
+                    for s_, v in moved.items():
+                        aim[s_] = aim.get(s_, 0.0) + v
+                    prev = None
+                    continue
+                if 0.97 <= worst <= 1.002:
                     return
+                if worst < 0.97:                              # room to spare at every moment: move in
+                    pos, c = memo[0]
+                    memo[0] = (c + (pos - c) * max(worst, 0.3) * 1.005, c)
+                    prev = None
+                    continue
                 if prev is not None and worst > prev * 0.98:  # backing off does not help (the camera moves through
                     memo[0] = base                            # the subject, or follows it): keep the plain fit
+                    aim.clear()
                     return
                 prev = worst
                 pos, c = memo[0]
